@@ -61,6 +61,9 @@ Startup::stage2()
   Kernel_task::init();
   Mem_space::kernel_space(Kernel_task::kernel_task());
   Cpu::cpus.cpu(boot_cpu).init(false, true);
+
+  init_mpu_alloc(); // needs Kmem_alloc and Per_cpu_data
+
   Pic::init();
   Thread::init_per_cpu(boot_cpu, false);
 
@@ -73,3 +76,21 @@ Startup::stage2()
   Kip_init::init_kip_clock();
   Utcb_init::init();
 }
+
+//---------------------------------------------------------------------------
+IMPLEMENTATION [arm && mpu]:
+
+#include "mpu.h"
+
+PRIVATE static inline
+void
+Startup::init_mpu_alloc()
+{ Mpu::init_alloc(); }
+
+//---------------------------------------------------------------------------
+IMPLEMENTATION [arm && !mpu]:
+
+PRIVATE static inline
+void
+Startup::init_mpu_alloc()
+{}
