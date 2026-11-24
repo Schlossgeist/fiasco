@@ -17,6 +17,7 @@ TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   default_args drop_single1 drop_single2 drop_single3 drop_multi1 \
   drop_multi2 implement_template implement_default implement_default_err \
   nested_class template_base_class func_defs extension_inherit \
+  extension_regex_meta extension_scope_colon \
   tag_enabled raw_string
 
 mapping_inline_src = mapping
