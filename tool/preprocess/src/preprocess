@@ -980,15 +980,10 @@ sub parse_file
                               }
                           }
 
-			if ($pre =~ /^.*:(?!:)(.*)$/sx)
-			  {
-			    $$txt =~ s/^$pre/${pre}${super_prefix},${super}${super_suffix}/s;
-#			    print "ADD super classes: , $super\n";
-			  }
-			else
-			  {
-			    $$txt =~ s/^$pre/${pre}${super_prefix}:${super}${super_suffix}/s;
-			  }
+			# $pre is a prefix of $$txt.
+			my $sep = has_base_clause($pre) ? ',' : ':';
+			substr($$txt, length($pre), 0)
+			  = "${super_prefix}${sep}${super}${super_suffix}";
 		      }
 		  }
 
@@ -1118,6 +1113,23 @@ sub parse_file
       error($block_pos, "Unexpected end of file in block starting here");
     }
 
+}
+
+# Check whether a class head (the text up to the opening brace) already
+# contains a base clause.
+sub has_base_clause
+{
+  my $head = $_[0];
+
+  # #line directives added by earlier EXTENSIONs contain file names.
+  $head =~ s/^\#line[^\n]*$//mg;
+
+  # Remove bracketed groups, innermost first.
+  1 while ($head =~ s/\([^()]*\)//g
+           || $head =~ s/\[[^\[\]]*\]//g
+           || $head =~ s/<[^<>]*>//g);
+
+  return $head =~ /(?<!:):(?!:)/;
 }
 
 sub read_more ()	# Read one more line of code. Stow away
