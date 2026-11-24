@@ -1206,32 +1206,70 @@ sub handle_preproc
 #       die "${ARGV}:${lineno}: Conditional compilation not supported;";
 #     }
 
-  if (/^$s\#\s*if\s+0${s}$/)
+  # @ifstack only tracks conditionals from the outermost "#if 0" on.  Entry
+  # values: 1 = ignoring ("#if 0" branch), -1 = "#else" branch of an
+  # "#if 0", 0 = any other conditional (passed through as code).
+
+  # Condition that is constantly false: "0" or "(0)"
+  my $zero = qr/(?:\s+0|\s*\(\s*0\s*\))${s}$/;
+
+  if (/^$s\#\s*if$zero/)
     {
       push @ifstack, { value => 1, pos => $src_pos };
       $verbose && print "IF 0: " . ignoring() . "\n";
       return;
     }
-  elsif (@ifstack && /^$s\#\s*if(def|ndef)?\s/)
+  elsif (@ifstack && /^$s\#\s*if(?:n?def)?\b/)
     {
       push @ifstack, { value => 0, pos => $src_pos };
       $verbose && print "IF: " . ignoring() . "\n";
       return if ignoring();
     }
-  elsif (@ifstack && /^$s\#\s*(else|elif)/)
+  elsif (@ifstack && /^$s\#\s*(else|elif)\b/)
     {
+      my $directive = $1;
       my $ignoring = ignoring();
       my $i = pop @ifstack;
+
+      if ($directive eq 'elif' && $i->{value} == 1)
+        {
+          # "#elif" directly after an "#if 0" branch.
+          my $outer_ignoring = ignoring();
+
+          if (/^$s\#\s*elif$zero/)
+            {
+              # "#elif 0": keep ignoring.
+              push @ifstack, $i;
+              return;
+            }
+
+          # Turn the "#elif X" into "#if X" and pass the rest of the
+          # conditional through as code.
+          $i->{value} = 0;
+          push @ifstack, $i;
+          $verbose && print "ELIF after IF 0: " . ignoring() . "\n";
+          return if $outer_ignoring;
+
+          s/^($s\#\s*)elif/${1}if/;
+          handle_source_code ();
+          return;
+        }
+
       $i->{value} = -$i->{value};
       push @ifstack, $i;
       $verbose && print "ELSE/ELIF: " . ignoring() . " ($ignoring)\n";
       return if $ignoring;
     }
-  elsif (@ifstack && /^$s\#\s*endif/)
+  elsif (@ifstack && /^$s\#\s*endif\b/)
     {
       my $ignoring = pop @ifstack;
       $verbose && print "ENDIF: " . ignoring() . "\n";
       return if ignoring() || $ignoring->{value};
+    }
+  elsif (ignoring())
+    {
+      # Any other directive inside an "#if 0" branch.
+      return;
     }
   elsif (/^$s\#\s*include${s}([\"<][^\">]+[\">])/)
     {
