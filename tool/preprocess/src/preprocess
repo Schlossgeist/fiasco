@@ -1163,60 +1163,82 @@ sub read_more ()	# Read one more line of code. Stow away
 
       $_ .= $line;
 
-      # Save comments and strings in @comments array.  Save strings
-      # first to catch strings with comment-like contents.
-      my $number = @comments;
-
-      # We don't touch strings in NEEDS[], neither #includes!  Save now --
-      # restore later.
-      my $saved = '';
-      if (s/(^$s \# $s include.*$
-	     | NEEDS $s \[[^\]]* )
-	   /\003/sx)
-	{
-	  $saved = $1;
-	}
-
-      while (s,(\'(?:\\.|[^\']|\\[0-7]+)\'),\002$number\002,s)
-	{
-	  push @comments, $1;
-	  $number++;
-	}
-
-#      while (s,(\"(?:[^\"]|(?<=\\)\")*\"),\002$number\002,s)
-      while (s,(\"(?:[^\\\"]|\\.)*\"),\002$number\002,s)
-	{
-	  push @comments, $1;
-	  $number++;
-	}
-
-      if ($saved ne '')
-	{
-	  s/\003/$saved/s;
-	}
-
-      while (s,(//(?!(-\s*\n|\s*preprocess (off\s*\n|on\s*$))).*\n),\001$number\001,m) # Do not match magic "//-" and "// preprocess off/on"
-	{			# The \001 signifies whitespace.
-	  push @comments, $1;
-	  $number++;
-	}
-
-      while (s|(/\*.*\*/)|\001$number\001|s)
-	{
-	  push @comments, $1;
-	  $number++;
-	}
-
-      # Return if line does not contain an unfinished block comment.
+      # Return if the code does not end in an unfinished block comment.
       # Otherwise continue reading from input until the corresponding
       # closing tag is found.
-      if (! /\/\*/)
-	{
-	  last;
-	}
+      last if stash_comments_and_literals();
     }
 
   return 1;
+}
+
+# Replace comments by \001<n>\001 and string and character literals by
+# \002<n>\002 in $_, saving the original text in @comments.  (\001
+# signifies whitespace.)  Comments and literals are recognized in a single
+# left-to-right pass, so that each of them is only recognized outside of
+# the others: "//" in a block comment or in a string does not start a
+# comment, a quote in a comment does not start a string, etc.
+#
+# Strings in NEEDS[] and in #include directives are left untouched, as are
+# the magic comments "//-" and "// preprocess off/on".
+#
+# Returns 0 if $_ ends in an unfinished block comment, 1 otherwise.  The
+# unfinished comment is left unchanged, so that it is recognized when this
+# function is called again after more input has been appended.
+sub stash_comments_and_literals
+{
+  my $out = '';
+  my $complete = 1;
+
+  pos($_) = 0;
+  while (pos($_) < length($_))
+    {
+      my $marker;
+
+      if (/\G(NEEDS $s \[ [^\]]*)/gcx
+          || /\G(\# [ \t]* include [ \t]* (?:"[^"\n]*" | <[^>\n]*>))/gcx)
+        {
+          $out .= $1;
+          next;
+        }
+      elsif (/\G("(?:[^\\"\n]|\\.)*")/gcs)
+        {
+          $marker = "\002";
+        }
+      # Character literal, but not a digit separator (1'000).
+      elsif (/\G((?:(?<!\w)|(?<=(?<!\w)u8)|(?<=(?<!\w)[uUL]))
+                 '(?:[^\\'\n]|\\.)+')/gcsx)
+        {
+          $marker = "\002";
+        }
+      elsif (/\G(\/\/(?!-\s*\n|\s*preprocess (?:off\s*\n|on\s*$))[^\n]*\n)/gcm)
+        {
+          $marker = "\001";
+        }
+      elsif (/\G(\/\*.*?\*\/)/gcs)
+        {
+          $marker = "\001";
+        }
+      elsif (/\G(\/\*.*)\z/gcs)
+        {
+          # Unfinished block comment: need more input.
+          $out .= $1;
+          $complete = 0;
+          last;
+        }
+      else
+        {
+          /\G([^\/"'\#N]+|.)/gcs;
+          $out .= $1;
+          next;
+        }
+
+      $out .= $marker . scalar(@comments) . $marker;
+      push @comments, $1;
+    }
+
+  $_ = $out;
+  return $complete;
 }
 
 sub ignoring
