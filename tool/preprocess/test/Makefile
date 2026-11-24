@@ -9,6 +9,7 @@ all:: test
 ALL_TESTS = $(TOOL_TESTS)
 TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   noinline explicit operator template template_inline c-preproc \
+  if0_directives if0_elif if0_nested_paren \
   inline inline_noinline \
   parser parser_noinline \
   comment_in_string comment_url comment_greedy \
