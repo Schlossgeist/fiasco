@@ -314,6 +314,8 @@ my @public_templates = grep
     && $_->{fully_specialized_template} eq ''
     && ! defined $public_inline{$_} # not public inline -- handled elsewhere
     && ($_->{visibility} eq "free"  # free func
+	|| (! $_->is_member	# or free func marked IMPLEMENT*
+	    && $_->{visibility} eq "implementation_only")
 	|| ($_->is_member	# or member func of public or published class
 	    && ($classes{$_->{class}}->in_interface
 		|| defined $public_inline{$classes{$_->{class}}})))
@@ -634,6 +636,8 @@ my $ctor_initializer; # ctor initializer ' : foo(), bar() '
 my $attribute_spec;  # attribute specification
 my $requires_spec;   # requires specification
 my $tag_enabled_spec; # TAG_ENABLED specification
+my $builtin_type;    # Fundamental type keywords
+my $type_qualifier;  # cv-qualifiers and elaborated type specifiers
 
 my $src_pos;         # current source position (file and line)
 my $block_pos;       # file and start position of the currently parsed block
@@ -692,6 +696,11 @@ sub parse_init			# Initialize parser variables.
   $attribute_spec = qr { $s (?:$alignas | $gcc_attribute | $cpp_attribute) }sx;
 
   $requires_spec = qr { (?: \b requires $s \( $paren_expr \)) }sx;
+
+  $builtin_type = qr{ void|bool|char|wchar_t|char8_t|char16_t|char32_t
+                     |short|int|long|signed|unsigned|float|double|auto
+                     |__int128 }x;
+  $type_qualifier = qr{ const|volatile|struct|class|union|enum|typename }x;
 
   $tag_enabled_spec = qr { (?: \b TAG_ENABLED $s (\( $paren_expr \)) ) }sx;
 }
@@ -1134,6 +1143,143 @@ sub has_base_clause
            || $head =~ s/<[^<>]*>//g);
 
   return $head =~ /(?<!:):(?!:)/;
+}
+
+# Remove the name from a single parameter declaration, e.g. "int x" -> "int",
+# "int (*cb)(int)" -> "int (*)(int)", "char buf[4]" -> "char [4]".
+sub strip_param_name
+{
+  my $p = $_[0];
+
+  # Pointer / reference to function or array: the name is in parentheses.
+  return $p
+    if $p =~ s/(\([^()]*[*&]$s(?:(?:const|volatile)\b$s)*)
+               (?!(?:const|volatile)\b)$identifier($s\))/$1$2/sx;
+
+  return $p unless $p =~ /^(.*?)($identifier)($s(?:\[[^\]]*\]$s)*)$/s;
+
+  my ($type, $name, $array) = ($1, $2, $3);
+  return $p if $name =~ /^(?:$builtin_type|$type_qualifier)$/;
+
+  # The last identifier is a name only if a type precedes it. A preceding
+  # "::" means it is part of a qualified type name ("A::B").
+  my $rest = $type;
+  $rest =~ s/\b(?:$type_qualifier)\b//g;
+  return $p if $rest !~ /\S/ || $type =~ /::$s$/;
+
+  return $type . $array;
+}
+
+# Split $text at the top-level occurrences of the single character $sep, i.e.
+# those not nested in (), [], {} or <>. "->", "<<", "<=>" and the comparison
+# operators are not taken as brackets or separators. An unmatched closing
+# bracket (e.g. "a > b") is ignored, but an opening "<" used as "less than"
+# hides the following separators.
+sub split_top_level($$)
+{
+  my ($text, $sep) = @_;
+  my @parts = ('');
+  my $depth = 0;
+
+  foreach my $tok ($text =~ /(->|<=>|<<=?|>>=|[=!<>]=|.)/gs)
+    {
+      if ($depth == 0 && $tok eq $sep)
+        {
+          push @parts, '';
+          next;
+        }
+
+      $depth++ if $tok =~ /^[(\[{<]$/;
+      $depth-- if $tok =~ /^[)\]}>]$/ && $depth > 0;
+      $parts[-1] .= $tok;
+    }
+
+  return @parts;
+}
+
+# Normalise a parameter list "(...)" or template parameter list "<...>",
+# including the brackets. $mode selects what is done:
+#   'definition': Remove default arguments; keep everything else verbatim.
+#   'signature':  Reduce each parameter to its type, for comparing
+#                 declarations: remove default arguments, comments,
+#                 parameter names and top-level cv-qualifiers, put the other
+#                 cv-qualifiers in canonical order and drop unneeded
+#                 whitespace.
+sub normalize_list($$)
+{
+  my ($list, $mode) = @_;
+
+  return $list unless $list =~ /^($s)([(<])(.*)([)>])($s)$/s;
+  my ($pre, $open, $inner, $close, $post) = ($1, $2, $3, $4, $5);
+
+  my @params = split_top_level($inner, ',');
+
+  foreach my $p (@params)
+    {
+      my ($decl, @default) = split_top_level($p, '=');
+      if (@default)
+        {
+          $decl =~ s/$s$//;
+          $p = $decl;
+        }
+
+      next if $mode eq 'definition';
+
+      # Comments count as whitespace.
+      $p =~ s/\001[0-9]+\001/ /g;
+      $p =~ s/^\s+|\s+$//g;
+      $p = strip_param_name($p);
+      $p =~ s/^\s+|\s+$//g;
+
+      # Canonical cv order: "const T" -> "T const", "volatile const"
+      # -> "const volatile".
+      $p =~ s/^((?:(?:const|volatile)\s+)+)
+              ((?:(?:struct|class|union|enum|typename)\s+)?
+               (?:$builtin_type\b\s*)+
+               |(?:(?:struct|class|union|enum|typename)\s+)?
+                (?:::\s*)?$identifier(?:\s*$template_arg)?
+                (?:\s*::\s*$identifier(?:\s*$template_arg)?)*)
+             /$2 $1/x;
+      $p =~ s/\b((?:const|volatile)(?:\s+(?:const|volatile))*)\b
+             /join(' ', sort split(' ', $1))/gex;
+      # Top-level cv-qualifiers are not part of the signature.
+      $p =~ s/(?<=\S)(?:\s*\b(?:const|volatile))+\s*$//;
+      $p =~ s/^\s+|\s+$//g;
+      $p =~ s/\s+/ /g;
+      $p =~ s/(?<=\W) | (?=\W)//g;
+    }
+
+  return $pre . $open . join(',', @params) . $close . $post
+    if $mode eq 'definition';
+
+  @params = () if @params == 1 && $params[0] =~ /^(?:void)?$/;
+  return $open . join(',', @params) . $close;
+}
+
+# Key for %functions: the full name plus the normalised parameter types and
+# cv/ref qualifiers. Overloads must get different keys so that they are not
+# taken for an override of an IMPLEMENT_DEFAULT function.
+sub function_key
+{
+  my $func = $_[0];
+  my $args = $func->{args};
+
+  return $func->full_name . $args
+    unless $args =~ /^($s\($paren_expr\))(.*)$/s;
+
+  my ($params, $quals) = ($1, $2);
+
+  # Only cv and ref qualifiers distinguish overloads; drop everything else
+  # after the parameter list (noexcept(...), attributes, ...).
+  $quals =~ s/$paren_group//g;
+  $quals =~ s/\[[^\]]*\]//g;
+  $quals = join(' ', grep { defined } $quals =~ /\b(const|volatile)\b|(&&?)/g);
+
+  my $targs = $func->{func_templateargs};
+  $targs =~ s/\s+//g;
+
+  return $func->full_name . $targs . normalize_list($params, 'signature')
+         . $quals;
 }
 
 sub read_more ()	# Read one more line of code. Stow away
@@ -1638,9 +1784,10 @@ sub handle_function
     }
 
   my $func_name = $func->full_name;
-  if (defined $functions{$func_name})
+  my $func_key = function_key($func);
+  if (defined $functions{$func_key})
     {
-      my $f = $functions{$func_name};
+      my $f = $functions{$func_key};
       if (defined $f->{default_impl})
         {
           $f->{printed} = 1; # skip the default implementation
@@ -1657,7 +1804,7 @@ sub handle_function
         {
           $func->{printed} = 1;
           $f->{overrides_default} = $func;
-          $functions{$func_name} = $func;  # remember ths default for later
+          $functions{$func_key} = $func;  # remember ths default for later
 
           unless (defined $f->{override_impl})
             {
@@ -1669,7 +1816,7 @@ sub handle_function
     }
   else
     {
-      $functions{$func_name} = $func;
+      $functions{$func_key} = $func;
     }
 
   push @{$classes{$func->{class}}->{funcs}}, $func;
@@ -2025,8 +2172,6 @@ sub print_funcdef($)
       $pretext =~ s/^($s)/${1}static /s;
     }
 
-  my $expr = qr { [^<>,]* (?:$template_arg)? [^<>,]* }x;
-
   if ($function->{attributes})
     {
       my $attr_text = join ' ', @{$function->{attributes}};
@@ -2041,21 +2186,20 @@ sub print_funcdef($)
   if ($function->{funtemplate} ne '')
     {
       my $templ = $function->{funtemplate};
-      $templ =~ s/$s = $expr//gx;
+      $templ =~ s/($template_arg)/normalize_list($1, 'definition')/ge;
       $pretext =~ s/^($s)/${1}$templ /s;
     }
 
   if ($function->{classtemplate} ne '')
     {
       my $templ = $function->{classtemplate};
-      $templ =~ s/$s = $expr//gx;
+      $templ =~ s/($template_arg)/normalize_list($1, 'definition')/ge;
       $pretext =~ s/^($s)/${1}$templ /s;
     }
 
-  # Remove default arguments from argument list
+  # Remove default arguments from the parameter list
   my $args = $function->{args};
-  $expr = qr{ [^(),]* (?:$paren_group)? [^(),]* }x;
-  $args =~ s/$s (?<![=!])=(?!=) $expr//gx;
+  $args =~ s/^($s\($paren_expr\))/normalize_list($1, 'definition')/se;
   $args =~ s/($s(?:override|final))+($s)$/$2/g;
 
   print_expand "\n";
