@@ -925,15 +925,11 @@ sub parse_file
                               }
                           }
 
-			if ($pre =~ /^.*:(?!:)(.*)$/sx)
-			  {
-			    $$txt =~ s/^$pre/${pre}${super_prefix},${super}${super_suffix}/s;
-#			    print "ADD super classes: , $super\n";
-			  }
-			else
-			  {
-			    $$txt =~ s/^$pre/${pre}${super_prefix}:${super}${super_suffix}/s;
-			  }
+			# $pre is a prefix of $$txt: insert the additional
+			# inheritance specifiers right after it.
+			my $sep = has_base_clause($pre) ? ',' : ':';
+			substr($$txt, length($pre), 0)
+			  = "${super_prefix}${sep}${super}${super_suffix}";
 		      }
 		  }
 
@@ -1063,6 +1059,26 @@ sub parse_file
       error($block_pos, "Unexpected end of file in block starting here");
     }
 
+}
+
+# Check whether a class head (the text of a class definition up to the
+# opening brace) already contains a base clause, i.e., a ':' that is not
+# part of a '::' and not nested in parentheses, brackets or template
+# arguments.
+sub has_base_clause
+{
+  my $head = $_[0];
+
+  # #line directives added by earlier EXTENSIONs contain file names.
+  $head =~ s/^\#line[^\n]*$//mg;
+
+  # Remove (innermost first) bracketed groups such as template parameter
+  # lists, alignas() arguments and [[attributes]].
+  1 while ($head =~ s/\([^()]*\)//g
+           || $head =~ s/\[[^\[\]]*\]//g
+           || $head =~ s/<[^<>]*>//g);
+
+  return $head =~ /(?<!:):(?!:)/;
 }
 
 sub read_more ()	# Read one more line of code. Stow away
