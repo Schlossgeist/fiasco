@@ -14,7 +14,8 @@ TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   parser parser_noinline \
   comment_in_string comment_url comment_greedy \
   multifile variable line line_not line_nh interface \
-  default_args default_arg_commas noexcept_ge \
+  default_args default_arg_commas default_arg_braces noexcept_ge \
+  ctor_brace_init ctor_qualified_init \
   drop_single1 drop_single2 drop_single3 drop_multi1 \
   drop_multi2 implement_template implement_template_free \
   implement_default implement_default_err default_overload \

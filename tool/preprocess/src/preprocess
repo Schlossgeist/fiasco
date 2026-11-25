@@ -627,6 +627,7 @@ my $s;               # Zero or more whitespace
 my $identifier;      # Identifier
 my $operator_name;   # Operator name
 my $paren_group;
+my $brace_group;
 my $paren_expr;
 my $tparen_group;
 my $template;        # Template declaration tag
@@ -686,7 +687,15 @@ sub parse_init			# Initialize parser variables.
   my $noexcept_spec = qr {\b noexcept (?:$s \( $paren_expr \))? }sx;
   $exception_spec = qr { (?:$dyn_exception_spec) | (?:$noexcept_spec) }sx;
 
-  my $member_initializer = qr { $s $identifier (?:$s $template_arg)? $s \( $paren_expr \) }sx;
+  $brace_group = qr{ \{ (?: (?> [^{}]+ ) | (??{ $brace_group }) )* \} }x;
+
+  # Member or (qualified) base class initializer: "a(x)", "a{x}",
+  # "N::Base<T>(x)", "Base(args)..."
+  my $initializer_name = qr { (?: :: $s)? $identifier (?:$s $template_arg)?
+                              (?: $s :: $s $identifier (?:$s $template_arg)?)* }sx;
+  my $member_initializer = qr { $s $initializer_name $s
+                                (?: \( $paren_expr \) | $brace_group )
+                                (?: $s \.\.\.)? }sx;
   $ctor_initializer = qr { (?<!:): $member_initializer (?: $s , $member_initializer)* }sx;
 
   my $gcc_attribute = qr { \b (?:__attribute__|attribute) $s \( $s \( $paren_expr \) $s \) }sx;
@@ -864,6 +873,10 @@ sub parse_file
 #print "MORE: $foo\n";
 		  next MORE;	# Still unfinished blocks.
 		}
+
+	      my $body_pos = function_body_start($_);
+	      next MORE		# Still in a ctor initializer list.
+		if defined $body_pos && $body_pos < 0;
 	    }
 	  elsif (! /;/) # no unclosed blocks & semicolon?
 	    {
@@ -1019,12 +1032,12 @@ sub parse_file
 	    }
 
           # Function definition ?
-          if (/^([^\{;]*)((?:\{.*)|(?:;[^\{;]*))$/sx)
+          my $body_pos = function_body_start($_);
+          if (defined $body_pos && $body_pos >= 0)
             {
-              #print "\n\nMATCH:<$1><$2>\n";
-              my $pretext = $1;
+              my $pretext = substr($_, 0, $body_pos);
               my %func_decl = (
-                posttext           => $2,
+                posttext           => substr($_, $body_pos),
                 class              => '',
                 class_templateargs => '',
                 func_templateargs  => '',
@@ -1164,6 +1177,60 @@ sub strip_param_name
   return $p if $rest !~ /\S/ || $type =~ /::$s$/;
 
   return $type . $array;
+}
+
+# Return the offset of the "{" that starts the body of the function
+# definition in $text, or of the ";" ending a declaration such as "= default;".
+# Return undef if there is none, and -1 if $text ends inside a ctor
+# initializer list.
+sub function_body_start($)
+{
+  my $text = $_[0];
+  my $depth = 0;      # nesting of () and []
+  my $in_init = 0;    # behind the ":" of a ctor initializer list
+  my $prev = '';      # previous token, ignoring whitespace and comments
+
+  while ($text =~ /\G(\s+|\001[0-9]+\001|\002[0-9]+\002|::|$identifier|.)/gs)
+    {
+      my $tok = $1;
+      my $pos = pos($text) - length($tok);
+
+      next if $tok =~ /^(?:\s|\001)/;
+
+      if ($tok =~ /^[(\[]$/)
+        {
+          $depth++;
+        }
+      elsif ($tok =~ /^[)\]]$/)
+        {
+          $depth-- if $depth > 0;
+        }
+      elsif ($depth == 0 && $tok eq ';')
+        {
+          # Only a declaration if nothing else follows.
+          return substr($text, $pos + 1) =~ /[{;]/ ? undef : $pos;
+        }
+      elsif ($depth == 0 && $tok eq ':')
+        {
+          # Only a ":" after the parameter list (and specifiers) starts a ctor
+          # initializer list, not one after a class name ("class A : B {").
+          $in_init = 1 if $prev =~ /^(?:[)\]]|noexcept)$/;
+        }
+      elsif ($depth == 0 && $tok eq '{')
+        {
+          return $pos
+            unless $in_init && ($prev =~ /^$identifier$/ || $prev eq '>');
+
+          # Brace initializer: skip to the matching "}".
+          pos($text) = $pos;
+          return undef unless $text =~ /\G$brace_group/gc;
+          $tok = '}';
+        }
+
+      $prev = $tok;
+    }
+
+  return $in_init ? -1 : undef;
 }
 
 # Split $text at the top-level occurrences of the single character $sep, i.e.
