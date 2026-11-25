@@ -67,8 +67,7 @@ multifile_pos_flags = -s
 multifile_pos_extra = multifile_pos-b.cc
 
 unterminated_block_src      = unterminated_block unterminated_block2
-unterminated_block_redirect = 2>unterminated_block.stderr; $(must_fail)
-unterminated_block_extra    = unterminated_block.stderr
+unterminated_block_redirect = ; $(must_fail)
 unterminated_block_missing  = $(call all_outputs,unterminated_block)
 
 line_not_src = line
@@ -77,8 +76,7 @@ line_not_flags = -l
 line_nh_src = line
 line_nh_flags = -L
 
-error_pos_redirect = 2>error_pos.stderr; $(must_fail)
-error_pos_extra    = error_pos.stderr
+error_pos_redirect = ; $(must_fail)
 error_pos_missing  = $(call all_outputs,error_pos)
 
 interface_missing = interface.h
@@ -108,11 +106,7 @@ ifdef1_src         = ifdef1
 ifdef1_flags       = -s -e "true"
 ifdef1_extra       = ifdef1-more.cpp
 
-implement_default_redirect     = 2>implement_default.stderr
-implement_default_extra        = implement_default.stderr
-
-implement_default_err_redirect = 2>implement_default_err.stderr; test $$? -ne 0
-implement_default_err_extra    = implement_default_err.stderr
+implement_default_err_redirect = ; test $$? -ne 0
 implement_default_err_missing += implement_default_err.h
 implement_default_err_missing += implement_default_err_i.h
 implement_default_err_missing += implement_default_err.cc
@@ -140,7 +134,7 @@ test_rules: Makefile
 	    echo "ifndef $${test}_redirect" >> $@.new; \
 	    echo "$${test}_redirect = " >> $@.new;\
 	    echo "endif" >> $@.new; \
-	    echo "$${test}.cc: \$$(addsuffix .cpp, \$$($${test}_src)) \$$(TOOL); \$$(TOOL_RUN) \$$($${test}_flags) -c $${test} \$$(filter-out \$$(TOOL), \$$^) \$$($${test}_redirect)" >> $@.new; \
+	    echo "$${test}.cc: \$$(addsuffix .cpp, \$$($${test}_src)) \$$(TOOL); \$$(TOOL_RUN) \$$($${test}_flags) -c $${test} \$$(filter-out \$$(TOOL), \$$^) 2>$${test}.stderr \$$($${test}_redirect)" >> $@.new; \
 	    echo "ifdef $${test}_extra" >> $@.new; \
 	    echo "clean:: ; \$$(RM) \$$($${test}_extra)" >> $@.new; \
 	    echo "endif" >> $@.new; \
@@ -152,7 +146,8 @@ include test_rules
 clean::
 	rm -f $(addsuffix .cc, $(TOOL_TESTS)) \
 	  $(addsuffix .h, $(TOOL_TESTS)) \
-	  $(addsuffix _i.h, $(TOOL_TESTS)) 
+	  $(addsuffix _i.h, $(TOOL_TESTS)) \
+	  $(addsuffix .stderr, $(TOOL_TESTS))
 
 .PHONY: test
 test: $(addsuffix .t.ok, $(ALL_TESTS)) 
@@ -160,13 +155,21 @@ test: $(addsuffix .t.ok, $(ALL_TESTS))
 %.t.ok: %.cc
 	@echo -n "Running test $* ... "
 ifeq ($(RECREATE_OUTPUT),1)
-	@cp $(filter-out $($*_missing),$*.h $*_i.h $*.cc) $($*_extra) verify/
+	@for i in $(filter-out $($*_missing),$*.h $*_i.h $*.cc) $($*_extra); \
+	  do cp $$i verify/; done
+	@if test -s $*.stderr; then cp $*.stderr verify/; \
+	 else rm -f verify/$*.stderr; fi
 endif
 	@ERROR=0; \
 	for i in $(filter-out $($*_missing),$*.h $*_i.h $*.cc) $($*_extra); \
 	  do \
 	    if ! diff --color -u verify $$i; then ERROR=1; fi; \
 	  done; \
+	if test -e verify/$*.stderr; then \
+	  if ! diff --color -u verify $*.stderr; then ERROR=1; fi; \
+	elif test -s $*.stderr; then \
+	  echo "Unexpected output on stderr:"; cat $*.stderr; ERROR=1; \
+	fi; \
 	test $$ERROR -eq 0
 	@echo "OK"
 	@touch $@
