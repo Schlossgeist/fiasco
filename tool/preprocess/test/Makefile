@@ -3,8 +3,13 @@ L4DIR	?= ../../..
 #include $(L4DIR)/mk/Makeconf
 
 TOOL = ../src/preprocess
+# Guard against the tool hanging
+TOOL_RUN = timeout 10 $(TOOL)
 
 all:: test
+
+# A failed tool run must not leave an up-to-date target behind.
+.DELETE_ON_ERROR:
 
 ALL_TESTS = $(TOOL_TESTS)
 TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
@@ -13,7 +18,8 @@ TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   inline inline_noinline \
   parser parser_noinline \
   comment_in_string comment_url comment_greedy \
-  multifile variable line line_not line_nh interface \
+  multifile multifile_pos unterminated_block \
+  variable line line_not line_nh interface \
   default_args default_arg_commas default_arg_braces noexcept_ge \
   ctor_brace_init ctor_qualified_init \
   drop_single1 drop_single2 drop_single3 drop_multi1 \
@@ -22,6 +28,10 @@ TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   nested_class template_base_class func_defs extension_inherit \
   extension_regex_meta extension_scope_colon \
   tag_enabled raw_string
+
+all_outputs = $(1).h $(1)_i.h $(1).cc
+# The tool must fail, but not by running into the timeout.
+must_fail = e=$$?; test $$e -ne 0 -a $$e -ne 124
 
 mapping_inline_src = mapping
 mapping_inline_flags = -i
@@ -49,6 +59,15 @@ parser_noinline_flags =
 multifile_src = multifile1 multifile2
 multifile_flags = -i
 multifile_extra = multifile-part1.cc multifile-part2.cc
+
+multifile_pos_src   = multifile_pos multifile_pos-b
+multifile_pos_flags = -s
+multifile_pos_extra = multifile_pos-b.cc
+
+unterminated_block_src      = unterminated_block unterminated_block2
+unterminated_block_redirect = 2>unterminated_block.stderr; $(must_fail)
+unterminated_block_extra    = unterminated_block.stderr
+unterminated_block_missing  = $(call all_outputs,unterminated_block)
 
 line_not_src = line
 line_not_flags = -l
@@ -115,7 +134,7 @@ test_rules: Makefile
 	    echo "ifndef $${test}_redirect" >> $@.new; \
 	    echo "$${test}_redirect = " >> $@.new;\
 	    echo "endif" >> $@.new; \
-	    echo "$${test}.cc: \$$(addsuffix .cpp, \$$($${test}_src)) \$$(TOOL); \$$(TOOL) \$$($${test}_flags) -c $${test} \$$(filter-out \$$(TOOL), \$$^) \$$($${test}_redirect)" >> $@.new; \
+	    echo "$${test}.cc: \$$(addsuffix .cpp, \$$($${test}_src)) \$$(TOOL); \$$(TOOL_RUN) \$$($${test}_flags) -c $${test} \$$(filter-out \$$(TOOL), \$$^) \$$($${test}_redirect)" >> $@.new; \
 	    echo "ifdef $${test}_extra" >> $@.new; \
 	    echo "clean:: ; \$$(RM) \$$($${test}_extra)" >> $@.new; \
 	    echo "endif" >> $@.new; \

@@ -746,8 +746,8 @@ sub match_e_opt
 
 sub parse_file  
 {
-  $src_pos = Src_pos->new($ARGV[0], 0);
   @ifstack = ();
+  return unless open_next_file();
 
   my $current_section = "IMPLEMENTATION";
   my $current_part = "";
@@ -767,7 +767,8 @@ sub parse_file
 	{
 	  if (! read_more())
 	    {
-	      last NEXTLINE;
+	      last NEXTLINE unless end_of_file();
+	      next NEXTLINE;
 	    }
 	  
 	  if (/^$s\/\/-[\s\n]*$/s)
@@ -852,7 +853,11 @@ sub parse_file
 	    {
 	      while (/\\\n$/s)
 		{
-		  last NEXTLINE if ! read_more();
+		  if (! read_more())
+		    {
+		      last NEXTLINE unless end_of_file();
+		      next NEXTLINE;
+		    }
 		}
 
 	      handle_preproc();
@@ -1128,6 +1133,13 @@ sub parse_file
           next NEXTLINE;
         }
     }
+}
+
+# Called by parse_file at the end of each input file: check that no #if or
+# block is left open, and open the next file. Return 0 if there is none.
+sub end_of_file ()
+{
+  check_empty_ifstack();
 
   if (! /^$s$/s)
     {
@@ -1135,6 +1147,7 @@ sub parse_file
       error($block_pos, "Unexpected end of file in block starting here");
     }
 
+  return open_next_file();
 }
 
 # Check whether a class head (the text up to the opening brace) already
@@ -1338,37 +1351,38 @@ sub function_key
          . $quals;
 }
 
+# Open the next input file and reset the line numbering. Return 0 if there
+# are no more files.
+sub open_next_file ()
+{
+  my $file = shift @ARGV;
+  return 0 unless defined $file;
+
+  $src_pos = Src_pos->new($file, 0);
+  open(INPUT, $file) || die "Cannot open $file for reading!";
+  if ($opt_s)
+    {
+      my $part_ext = '';
+      if ($file =~ /^(?:.*\/)?(.+)$/ && $1 =~ /(?:[^-]*)-(.*)\..*/)
+        {
+          $part_ext = $1;
+        }
+      $src_pos->{part_ext} = $part_ext;
+      $impl_parts{$part_ext} = 1;
+    }
+  print "read file: '$file'\n" if $verbose;
+
+  return 1;
+}
+
 sub read_more ()	# Read one more line of code. Stow away
                         # comments and character constants
 {
   # Get a line without comments.
   while (1)
     {
-      if (eof(INPUT))			# Reset line numbering.
-	{
-	  check_empty_ifstack();
-	  do 
-	    {
-	      my $file;
-	      return 0 unless $file = shift @ARGV;
-              $src_pos = Src_pos->new($file, 0);
-	      open(INPUT, $file) || die "Cannot open $file for reading!";
-              if ($opt_s)
-                {
-#      print "FILE: $file\n";
-                  my $part_ext = '';
-                  if ($file =~ /^(?:.*\/)?(.+)$/ && $1 =~ /(?:[^-]*)-(.*)\..*/)
-                    {
-	              $part_ext = $1;
-  	            }
-                  $src_pos->{part_ext} = $part_ext;
-                  $impl_parts{$part_ext} = 1;
-#      print "PART: '$part_ext'\n";
-                }
-              print "read file: '$file'\n" if $verbose;
-	    }
-	  while(eof(INPUT));
-	}
+      # End of the current file; parse_file() opens the next one.
+      return 0 if eof(INPUT);
 
       ++$src_pos;
 	
