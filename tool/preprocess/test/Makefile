@@ -20,7 +20,8 @@ TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   parser parser_noinline \
   comment_in_string comment_url comment_greedy \
   multifile multifile_pos unterminated_block \
-  variable line line_not line_nh interface \
+  variable line line_not line_nh lineno_decl lineno_default_arg error_pos \
+  interface \
   default_args default_arg_commas default_arg_braces noexcept_ge \
   ctor_brace_init ctor_qualified_init \
   drop_single1 drop_single2 drop_single3 drop_multi1 \
@@ -75,6 +76,10 @@ line_not_flags = -l
 
 line_nh_src = line
 line_nh_flags = -L
+
+error_pos_redirect = 2>error_pos.stderr; $(must_fail)
+error_pos_extra    = error_pos.stderr
+error_pos_missing  = $(call all_outputs,error_pos)
 
 interface_missing = interface.h
 interface_extra = interfacepublic.h
