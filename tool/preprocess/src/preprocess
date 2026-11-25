@@ -197,6 +197,10 @@ sub new
 sub pos
 { return $_[0]->{src_pos}; }
 
+# Position for diagnostics: the first line of code, if known.
+sub diag_pos
+{ return $_[0]->{code_pos} // $_[0]->{src_pos}; }
+
 sub is_member
 { return $_[0]->{class} ne ''; }
 
@@ -642,6 +646,7 @@ my $type_qualifier;  # cv-qualifiers and elaborated type specifiers
 
 my $src_pos;         # current source position (file and line)
 my $block_pos;       # file and start position of the currently parsed block
+my $code_pos;        # position of the first line of code in that block
 my @ifstack;         # stack of #if clauses
 
 
@@ -717,6 +722,7 @@ sub parse_init			# Initialize parser variables.
 sub match_e_opt
 {
   my $tag = shift;
+  my $pos = shift;
   my $cp = '';
 
   my $t = '\(\)&|,\{\}!-';
@@ -733,7 +739,7 @@ sub match_e_opt
   #print "TAG: $tag -> $cp = $match\n";
   if (!defined $match)
     {
-      error($src_pos, "syntax error in tag '$tag'");
+      error($pos, "syntax error in tag '$tag'");
     }
 
   if (($verbose || $opt_d) && (!defined $match || !$match))
@@ -770,6 +776,7 @@ sub parse_file
 	      last NEXTLINE unless end_of_file();
 	      next NEXTLINE;
 	    }
+	  $code_pos = code_pos();
 	  
 	  if (/^$s\/\/-[\s\n]*$/s)
 	    {
@@ -799,7 +806,7 @@ sub parse_file
                       $impl_parts{$current_part} = 1 unless $opt_s;
 		      if ($opt_e ne '')
 		        {
-			  $skip_to_next_section = !match_e_opt($current_part);
+			  $skip_to_next_section = !match_e_opt($current_part, $code_pos);
 	                  next NEXTLINE if $skip_to_next_section;
 			}
 		    }
@@ -813,7 +820,7 @@ sub parse_file
 		{
 		  if (defined $3 && $opt_h ne $3) 
 		    {
-		      error($src_pos, "all INTERFACE arguments and "
+		      error($code_pos, "all INTERFACE arguments and "
 			    . "option -h must be consistent")
 			  if ($opt_h ne '');
 
@@ -833,7 +840,7 @@ sub parse_file
 	      next NEXTLINE;
 	    }
 
-          s/($tag_enabled_spec)/(match_e_opt($2) ? "true" : "false")." \/* = $1 *\/"/sge;
+          s/($tag_enabled_spec)/(match_e_opt($2, pos_at($-[0])) ? "true" : "false")." \/* = $1 *\/"/sge;
 
           if (/^$s\/\/\s*preprocess off\s*\n/s)
             {
@@ -958,7 +965,7 @@ sub parse_file
 		    }
 		  else
 		    {
-		      error($src_pos, "Parse error");
+		      error($code_pos, "Parse error");
 		    }
 		}
 	      
@@ -977,7 +984,7 @@ sub parse_file
 
 	      if (! exists $classes{$name})
 		{
-		  error($src_pos, "Class extension for undefined class "
+		  error($code_pos, "Class extension for undefined class "
                         . $name);
 		}
 
@@ -1144,7 +1151,7 @@ sub end_of_file ()
   if (! /^$s$/s)
     {
       $verbose && print "EOF: " . $_ . "\n";
-      error($block_pos, "Unexpected end of file in block starting here");
+      error($code_pos, "Unexpected end of file in block starting here");
     }
 
   return open_next_file();
@@ -1291,7 +1298,8 @@ sub normalize_list($$)
       if (@default)
         {
           $decl =~ s/$s$//;
-          $p = $decl;
+          # Keep the line count.
+          $p = $decl . ("\n" x count_newlines(substr($p, length($decl))));
         }
 
       next if $mode eq 'definition';
@@ -1594,6 +1602,7 @@ sub handle_source_code
 sub handle_classdef
 {
   my $class = Chunk->new($block_pos, 'classdef', $_, @_);
+  $class->{code_pos} = $code_pos;
   $class->{funcs} = [];
 
   if ($class->{syntax} ne 'forwarddecl')
@@ -1609,6 +1618,7 @@ sub handle_classdef
 sub handle_function
 {
   my $func = Chunk->new($block_pos, 'function', undef, @_);
+  $func->{code_pos} = $code_pos;
 
   if ($func->is_member)
     {
@@ -1649,13 +1659,13 @@ sub handle_function
       if ($func->{class} =~ /::/
 	  && $func->{visibility} ne "implementation_only")
 	{
-	  error($src_pos, "Limitation: Only predeclared members " .
+	  error($code_pos, "Limitation: Only predeclared members " .
 	        "supported for nested classes.  Use IMPLEMENT");
 	}
 
       if (! defined $classes{$func->{class}})
 	{
-	  error($src_pos, "Class " . $func->{class}
+	  error($code_pos, "Class " . $func->{class}
 	        . " has not been declared");
 	}
     }
@@ -1709,7 +1719,7 @@ sub handle_function
 		}
 	    }
 
-	  error($src_pos, "Too many template specs")
+	  error($code_pos, "Too many template specs")
 	    if scalar @specs;
 
 	  $func->{template} = 'yes';
@@ -1833,7 +1843,7 @@ sub handle_function
 
       if (/^($s)(PRIVATE|PUBLIC|PROTECTED)([\s\n])/)
         {
-	  error($block_pos,
+	  error($code_pos,
                 "only one visibility attribute allowed at start of declaration");
         }
 
@@ -1844,7 +1854,7 @@ sub handle_function
 
   if ($src_pos->in_interface)
     {
-      error($src_pos, "Function " . $func->full_name . " in INTERFACE section");
+      error($code_pos, "Function " . $func->full_name . " in INTERFACE section");
     }
 
   my $func_name = $func->full_name;
@@ -1859,7 +1869,7 @@ sub handle_function
 
           unless (defined $func->{override_impl})
             {
-              warning($src_pos, "Function $func_name overrides an"
+              warning($code_pos, "Function $func_name overrides an"
                       ." IMPLEMENT_DEFAULT function but does not use"
                       ." IMPLEMENT_OVERRIDE");
             }
@@ -1872,7 +1882,7 @@ sub handle_function
 
           unless (defined $f->{override_impl})
             {
-              warning($f->pos, "Function ".$f->full_name." overrides an "
+              warning($f->diag_pos, "Function ".$f->full_name." overrides an "
                               ."IMPLEMENT_DEFAULT function but does "
                               ."not use IMPLEMENT_OVERRIDE");
             }
@@ -1962,7 +1972,7 @@ sub print_lineno_sans_empty_lines($)
   my $object = $_[0];
 
   my $start_of_code = $object->{string};
-  $start_of_code =~ s/^([\s\n]+).*$/$1/s;
+  $start_of_code =~ s/^([\s\n]*).*$/$1/s;
 
   my @startcomments = split /\n/, " $start_of_code ";
 
@@ -1978,6 +1988,27 @@ sub expand_comments($) # Expand comment references
     {}
 
   return $str;
+}
+
+# Number of newlines in $_[0], including those in stashed comments.
+sub count_newlines($)
+{
+  return expand_comments($_[0]) =~ tr/\n//;
+}
+
+# Source position of offset $_[0] in the current block $_.
+sub pos_at($)
+{
+  my $pos = $block_pos->clone;
+  $pos->{line} += count_newlines(substr($_, 0, $_[0]));
+  return $pos;
+}
+
+# Position of the first line of code in the current block $_, i.e. after
+# leading whitespace and comments.
+sub code_pos ()
+{
+  return pos_at(/^($s)/s ? length($1) : 0);
 }
 
 sub adjusted_line_directive
@@ -2205,7 +2236,7 @@ sub print_funcdef($)
   my $func_name = $function->{name};
   $func_name = "$function->{class}::$func_name" if $function->is_member;
 
-  error($function->pos, "No default implementation for $func_name found")
+  error($function->diag_pos, "No default implementation for $func_name found")
     if defined $function->{override_impl} &&
       !defined $function->{overrides_default};
 
@@ -2264,7 +2295,7 @@ sub print_funcdef($)
   # Remove default arguments from the parameter list
   my $args = $function->{args};
   $args =~ s/^($s\($paren_expr\))/normalize_list($1, 'definition')/se;
-  $args =~ s/($s(?:override|final))+($s)$/$2/g;
+  $args =~ s/((?:$s(?:override|final))+)($s)$/("\n" x count_newlines($1)) . $2/ge;
 
   print_expand "\n";
   print_lineno $function;
@@ -2338,9 +2369,9 @@ sub lookup_by_name		# Return (list of) item(s) matching name.
     {
       my @xgrepresult = grep {$_->{name} eq $funcname}
                               @{$classes{$classname}->{funcs}};
-      error($context->pos, "Cannot find $item")
+      error($context->diag_pos, "Cannot find $item")
         if (scalar @xgrepresult == 0);
-      $wno_inline && warning($context->pos, "Cannot find inline code for $item");
+      $wno_inline && warning($context->diag_pos, "Cannot find inline code for $item");
     }
 
   return @grepresult;	# Return list of matching function names.
@@ -2355,7 +2386,7 @@ sub inline_known
       && $item->{hide}
       && ! $function->{hide})
     {
-      error($function->pos, "Nonhidden function " . $function->full_name .
+      error($function->diag_pos, "Nonhidden function " . $function->full_name .
 	" depends on hidden function " . $item->full_name . " (" .
 	($item->{visibility} eq 'static' ? "static" : "NOEXPORT") . ")");
     }
@@ -2447,7 +2478,7 @@ sub handle_inline
 		  last if $j == $function;
 		}
 	      
-	      error($object->pos, "Function " . $object->full_name . " NEEDS "
+	      error($object->diag_pos, "Function " . $object->full_name . " NEEDS "
                     . $i->full_name .", which circularly depends on this function:\n"
                     . $callstack);
 	    }

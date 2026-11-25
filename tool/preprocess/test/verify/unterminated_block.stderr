@@ -1,1 +1,1 @@
-unterminated_block.cpp:2: error: Unexpected end of file in block starting here
+unterminated_block.cpp:3: error: Unexpected end of file in block starting here

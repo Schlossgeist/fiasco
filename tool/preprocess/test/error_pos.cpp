@@ -1,0 +1,5 @@
+IMPLEMENTATION:
+
+PUBLIC void B::f()
+{
+}
