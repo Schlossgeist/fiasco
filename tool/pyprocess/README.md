@@ -55,12 +55,15 @@ code is in the package `src/fpp` next to it:
 - `writer.py`: Writes the three kinds of output files, and exports inline
   functions in the order their `NEEDS[]` require.
 - `tags.py`: Tag expressions of sections and `TAG_ENABLED()`.
+- `batch.py`: Batch mode (`--batch`): many modules in one run, in parallel
+  with `-j`.
 - `__init__.py`: `Pos` (file and line for messages), the exception `Error`,
   and the logger `log` with the handler `messages`, which counts the warnings.
 
 Warnings go through the `logging` module; errors are `Error` exceptions,
 which the program logs.  An error, or a warning with `-W`, stops pyprocess
-before it writes any output file.
+before it writes any output file (in batch mode, any output file of that
+module).
 
 ## Differences to the Perl version
 
@@ -96,6 +99,7 @@ directory, except C7 (members of class template specializations) and B8
 
 - `make -C test test`: Run the tests; `verify/` holds the expected output.
 - `make -C test init`: Recreate `verify/` from the current output.
+- `make -C test test-batch`: Run some of the tests in one batch.
 - `make -C test parity PARITY_BUILDS="<build dirs>"`: Run the Perl preprocess
   and pyprocess on all modules of Fiasco build directories and compare the
   results.
