@@ -28,7 +28,14 @@ PREPROCESS = $(srcdir)/../tool/pyprocess/src/pyprocess.py
 ```
 
 (Fiasco's Makefiles run `$(PREPROCESS)` as a command and also use it as a
-prerequisite, so it must be the path of the script itself.)
+prerequisite, so it must be the path of the script itself.)  With
+
+```make
+PREPROCESS_BATCH = y
+```
+
+the build preprocesses all modules that are out of date in one run of
+pyprocess (`--batch`), in parallel with `make -j`.
 
 ## How it works
 

@@ -72,6 +72,9 @@ endif
 MODULES_FILE	= $(srcdir)/Modules.$(CONFIG_XARCH)
 
 PREPROCESS = $(srcdir)/../tool/preprocess/src/preprocess
+# Set to y if $(PREPROCESS) has a batch mode (pyprocess): preprocess all
+# modules that are out of date in one run.
+PREPROCESS_BATCH =
 
 ifeq ($(CONFIG_INLINE),y)
   PREPROCESS_FLAGS = -i -t

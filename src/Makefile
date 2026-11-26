@@ -164,8 +164,8 @@ endif # _modules_read_
 .PHONY: create-sources
 create-sources: $(MODULES_FILES) globalconfig.h globalconfig.tags .Modules.deps source
 	$(MAKE) srcdir=$(srcdir) objbase=$(objbase) -f $(srcdir)/Makefile.sub1 
-auto/stamp-%.ready: $(MODULES_FILES) globalconfig.h globalconfig.tags .Modules.deps 
-	$(MAKE) srcdir=$(srcdir) objbase=$(objbase) -f $(srcdir)/Makefile.sub1 $@
+auto/stamp-%.ready: $(MODULES_FILES) globalconfig.h globalconfig.tags .Modules.deps
+	$(MAKE) srcdir=$(srcdir) objbase=$(objbase) -f $(srcdir)/Makefile.sub1 STAMPS=$@
 
 DEPS_FILES=DEPS DEPS.a4 DEPS.tred
 
@@ -342,7 +342,7 @@ clean: $(foreach subsys, $(SUBSYSTEMS), clean-$(subsys))
 	$(VERBOSE)$(RM) $(strip $(ALL))
 	$(VERBOSE)$(RM) *.o fiasco fiasco.map
 	$(VERBOSE)$(RM) auto/*.cc auto/*.h auto/*.S auto/stamp-*.ready
-	$(VERBOSE)$(RM) .Clean-auto .$(KCONFIG_FILE).parts
+	$(VERBOSE)$(RM) .Clean-auto .Preprocess-batch .$(KCONFIG_FILE).parts
 
 cleanall: clean $(foreach subsys, $(SUBSYSTEMS), cleanall-$(subsys))
 	$(foreach subdir, $(SUBDIRS), $(VERBOSE)$(RM) $(subdir)/*.d $(subdir)/.*.d)

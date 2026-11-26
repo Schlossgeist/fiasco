@@ -26,9 +26,11 @@ include $(srcdir)/Makerules.global # also reads objdir/Makerules.local
 include $(MAKERULES_SUBSYS)
 
 ALL_STAMPS = $(foreach m, $(GENERATED_MODULES), auto/stamp-$(m).ready)
+# The stamps to update; the top-level Makefile may ask for single ones.
+STAMPS ?= $(ALL_STAMPS)
 
 .PHONY: do-all
-do-all: $(ALL_STAMPS)
+do-all: $(STAMPS)
 
 #
 # Auto-created source files
@@ -118,11 +120,49 @@ preprocess_cmd = $(PREPROCESS) $(PREPROCESS_FLAGS) \
                    -u -p auto/ -e "$(PREPROCESS_PARTS)" -s -h $(2) \
                    -c $(call impl_name,$(1)) $(filter %.cpp, $(1))
 
+ifeq ($(PREPROCESS_BATCH),y)
+
+# Batch mode: a stamp rule only records its module in PREPROCESS_MODULES.
+# When make has considered all stamps, do-all runs $(PREPROCESS) once for
+# the recorded modules (in parallel with make -j).  As with -u in
+# preprocess_cmd, $(PREPROCESS) writes only output files whose contents
+# changed.  It touches the stamps of the modules that it processed without
+# errors; the others are tried again in the next run.
+$(ALL_STAMPS): auto/stamp-%.ready: $(PREPROCESS) | auto
+	$(PREP_MESSAGE)
+	$(eval PREPROCESS_MODULES += $*)
+	$(eval PREPROCESS_FILES_$* := $(filter %.cpp, $^))
+
+define newline
+
+
+endef
+
+# The per-module options of preprocess_cmd; $(1) is the module, $(2) its
+# .cpp files.
+batch_line = --stamp auto/stamp-$(1).ready \
+             $(if $(filter $(call impl_name,$(2)),$(ALWAYS_INLINE)),-i,) \
+             -h $(1) -c $(call impl_name,$(2)) $(2)
+batch_lines = $(foreach m, $(PREPROCESS_MODULES), \
+                $(call batch_line,$(m),$(PREPROCESS_FILES_$(m)))$(newline))
+# $(file) writes the batch file when make expands the recipe.
+preprocess_batch = $(file >.Preprocess-batch,$(batch_lines))\
+                   $(PREPROCESS) $(PREPROCESS_FLAGS) -p auto/ \
+                     -e "$(PREPROCESS_PARTS)" -s -u \
+                     --batch .Preprocess-batch $(filter -j%, $(MAKEFLAGS))
+
+do-all:
+	$(if $(PREPROCESS_MODULES),$(VERBOSE_PREP)$(preprocess_batch))
+
+else
+
 $(ALL_STAMPS): auto/stamp-%.ready: $(PREPROCESS) | auto
 	$(PREP_MESSAGE)
 	$(VERBOSE_PREP)touch $@
 	$(VERBOSE_PREP)$(call preprocess_cmd,$^,$*)
 	$(OK_MESSAGE)
+
+endif
 
 auto:
 	@mkdir -p auto
