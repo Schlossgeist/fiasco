@@ -44,11 +44,26 @@ public:
   func_attr_needs();
   
 #line 50 "func_defs.cpp"
-  int attribute((foo("murx("))) [[this->is->a->test]]
+  int __attribute__((foo("murx("))) [[gnu::cold, deprecated("x(")]]
   func_with_stupid_attributes(Tmpl<Type> x) const && throw() = default;
+  
+#line 53 "func_defs.cpp"
+  static FIASCO_INIT
+  void
+  func_attribute_macro();
+  
+#line 63 "func_defs.cpp"
+  static FIASCO_INIT_CPU_SFX(setup)
+  void
+  func_attribute_macro_with_args(int /* FIASCO_INIT( */ x);
+
+private:  
+#line 59 "func_defs.cpp"
+  Test * NO_INSTRUMENT FIASCO_PURE
+  func_attribute_macros_after_ptr() const;
 };
 
-#line 53 "func_defs.cpp"
+#line 68 "func_defs.cpp"
 /**
  * This is the comment for `free_function`.
  */
