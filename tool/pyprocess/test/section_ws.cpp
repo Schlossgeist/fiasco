@@ -1,0 +1,3 @@
+IMPLEMENTATION [ foo ]:
+
+int x;

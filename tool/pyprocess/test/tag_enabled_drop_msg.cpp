@@ -1,0 +1,3 @@
+IMPLEMENTATION:
+
+bool b = TAG_ENABLED(b);

@@ -1,0 +1,3 @@
+IMPLEMENTATION [a -]:
+
+int x;

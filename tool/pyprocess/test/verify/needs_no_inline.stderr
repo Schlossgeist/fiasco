@@ -1,0 +1,3 @@
+WARNING: needs_no_inline.cpp:11: Cannot find inline code for A::g
+WARNING: needs_no_inline.cpp:13: Cannot find inline code for A::g
+WARNING: found 2 warning(s)
