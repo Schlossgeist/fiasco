@@ -11,7 +11,10 @@ from typing import NamedTuple
 
 
 class MessageHandler(logging.Handler):
-  """Prints the messages to sys.stderr and counts the warnings."""
+  """
+  Prints the messages to the current sys.stderr, which batch mode redirects (logging.StreamHandler
+  would keep the stream it was created with), and counts the warnings.
+  """
   def __init__(self) -> None:
     super().__init__()
     self.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))

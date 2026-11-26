@@ -234,6 +234,49 @@ endif
 init:
 	$(MAKE) test RECREATE_OUTPUT=1
 
+# Batch mode: some of the tests above in one run, with the outputs in
+# batch/.  error_pos fails; the others must still be written, with stamps,
+# and only error_pos may report anything.  The second run must not rewrite
+# any output file (-u).  A --batch that is not a file (missing, a directory,
+# empty) is a usage error: exit status 2.
+BATCH_TESTS = mapping mapping_inline random_inline multifile_pos \
+              error_pos drop_multi2 needs_overload line_not
+BATCH_OK    = $(filter-out error_pos, $(BATCH_TESTS))
+BATCH_RUN   = $(TOOL_RUN) --batch batch.list -j -p batch/ -u \
+                2>batch/stderr; test $$? -eq 128 && \
+              diff -u verify/error_pos.stderr batch/stderr
+batch_line  = $($(1)_flags) --stamp batch/$(1).stamp -c $(1) \
+              $(addsuffix .cpp, $($(1)_src))
+define newline
+
+
+endef
+
+.PHONY: test-batch
+test-batch: random.cpp test_rules
+	$(RM) -r batch
+	mkdir batch
+	$(file >batch.list,$(foreach t, $(BATCH_TESTS), \
+	                     $(call batch_line,$(t))$(newline)))
+	$(BATCH_RUN)
+	@for t in $(BATCH_OK); do test -e batch/$$t.stamp || exit 1; done
+	@! test -e batch/error_pos.stamp
+	@for t in $(BATCH_OK); do \
+	   for i in $$(cd verify && ls $$t.h $${t}_i.h $$t.cc $$t-*.cc 2>/dev/null); \
+	     do diff -u verify/$$i batch/$$i || exit 1; done; \
+	 done
+	touch batch/ref
+	$(BATCH_RUN)
+	test -z "$$(find batch -newer batch/ref ! -name '*.stamp' ! -name stderr)"
+	for f in batch/missing.list batch ''; do \
+	  $(TOOL_RUN) --batch "$$f" 2>batch/stderr; test $$? -eq 2 && \
+	  grep -qF "argument --batch: no such file: '$$f'" batch/stderr || exit 1; \
+	done
+	@echo "Batch test OK"
+
+clean::
+	$(RM) -r batch batch.list
+
 # Compare pyprocess with the Perl preprocess on all modules of Fiasco build
 # directories (set PARITY_BUILDS here or in Makeconf.local).
 PARITY_BUILDS ?=
