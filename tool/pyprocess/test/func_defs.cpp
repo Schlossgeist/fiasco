@@ -47,8 +47,23 @@ Test::func_attr_needs()
 {}
 
 PUBLIC inline
-int attribute((foo("murx("))) [[this->is->a->test]]
+int __attribute__((foo("murx("))) [[gnu::cold, deprecated("x(")]]
 Test::func_with_stupid_attributes(Tmpl<Type> x) const && throw() = default;
+
+PUBLIC static FIASCO_INIT
+void
+Test::func_attribute_macro()
+{}
+
+PRIVATE inline
+Test * NO_INSTRUMENT FIASCO_PURE
+Test::func_attribute_macros_after_ptr() const
+{ return 0; }
+
+PUBLIC static inline FIASCO_INIT_CPU_SFX(setup)
+void
+Test::func_attribute_macro_with_args(int /* FIASCO_INIT( */ x)
+{}
 
 /**
  * This is the comment for `free_function`.

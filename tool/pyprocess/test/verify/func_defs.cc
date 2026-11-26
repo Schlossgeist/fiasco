@@ -67,6 +67,27 @@ Test::func_attr_needs()
 
 #line 52 "func_defs.cpp"
 
+FIASCO_INIT
+void
+Test::func_attribute_macro()
+{}
+
+#line 57 "func_defs.cpp"
+
+
+Test * NO_INSTRUMENT FIASCO_PURE
+Test::func_attribute_macros_after_ptr() const
+{ return 0; }
+
+#line 62 "func_defs.cpp"
+
+FIASCO_INIT_CPU_SFX(setup)
+void
+Test::func_attribute_macro_with_args(int /* FIASCO_INIT( */ x)
+{}
+
+#line 67 "func_defs.cpp"
+
 /**
  * This is the comment for `free_function`.
  */

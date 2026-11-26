@@ -11,11 +11,39 @@ import os
 import sys
 from collections.abc import Iterable, Sequence
 
+from fpp import Error, log, messages
+from fpp.module import Module
+from fpp.reader import Reader
+from fpp.source import Source
+from fpp.writer import Generator
+
 
 def parse_args(parser: argparse.ArgumentParser, argv: Sequence[str]) -> argparse.Namespace:
   args = parser.parse_args(argv)
   args.header_lines = args.header_lines and args.lines  # -l implies -L
   return args
+
+
+def outputs(module: Module, opts: argparse.Namespace) -> list[tuple[str, str]]:
+  """The output files as (name, text) pairs."""
+  public_base = opts.header or opts.base
+  if not opts.out_base:
+    out_base = opts.prefix + opts.base
+    header_base = opts.prefix + public_base
+  else:
+    out_base = header_base = opts.out_base
+  public_header = f'{public_base}.{opts.header_ext}'
+  private_header = f'{opts.base}_i.{opts.header_ext}'
+
+  gen = Generator(module, opts)
+  files = [(f'{header_base}.{opts.header_ext}', gen.public_header()),
+           (f'{out_base}_i.{opts.header_ext}', gen.private_header(public_header))]
+  for part in module.impl_parts:
+    text, empty = gen.implementation(part, [public_header, private_header])
+    suffix = '-' + part if part else ''
+    name = f'{out_base}{suffix}.{opts.source_ext}'
+    files.append((name, '' if empty and opts.truncate else text))
+  return files
 
 
 def _unchanged(name: str, text: str) -> bool:
@@ -44,7 +72,7 @@ def write(files: Iterable[tuple[str, str]], update: bool) -> bool:
       if new != name:
         os.replace(new, name)
     except OSError as e:
-      print(f"error: cannot write {name}: {e.strerror}", file=sys.stderr)
+      log.error("cannot write %s: %s", name, e.strerror)
       return False
   return True
 
@@ -87,7 +115,20 @@ def main(argv: Sequence[str]) -> int:
   arg('-W',      help="treat warnings as errors", dest='werror', action='store_true')
 
   opts = parse_args(p, argv)
-  files: list[tuple[str, str]] = []  # The output files: (name, text) pairs
+  try:
+    reader = Reader(opts)
+    for path in opts.files:
+      reader.read(Source(path))
+    files = outputs(reader.module, opts)
+  except Error as e:
+    log.error(e)
+    return 128
+
+  # With -W, warnings are errors: like after other errors, no output.
+  if messages.warnings:
+    log.warning("found %d warning(s)", messages.warnings)
+    if opts.werror:
+      return 128
   if not write(files, opts.update):
     return 128
   return 0
