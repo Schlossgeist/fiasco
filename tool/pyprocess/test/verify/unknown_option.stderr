@@ -1,0 +1,5 @@
+usage: pyprocess [--help] -c BASE_NAME [-C EXT] [-d] [-e TAG_LIST]
+                 [-h HEAD_NAME] [-H EXT] [-i] [-l] [-L] [-o SOURCE_BASE]
+                 [-p PREFIX] [-s] [-t] [-u] [-v] [-w] [-W]
+                 FILE [FILE ...]
+pyprocess: error: unrecognized arguments: -Z

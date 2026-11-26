@@ -1,0 +1,1 @@
+ERROR: implement_default_err.cpp:11: No default implementation for Test::err_func1 found

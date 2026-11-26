@@ -1,0 +1,1 @@
+ERROR: needs_cycle.cpp:13: Function A::h NEEDS A::g, which circularly depends on it
