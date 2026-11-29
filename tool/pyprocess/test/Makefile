@@ -20,7 +20,7 @@ ALL_TESTS = $(TOOL_TESTS)
 TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   noinline explicit operator template template_inline c-preproc \
   if0_directives if0_elif if0_nested_paren if0_preprocess_off \
-  if0_missing_endif \
+  if0_missing_endif cond_section_marker \
   inline inline_noinline \
   parser parser_noinline \
   comment_in_string comment_url comment_greedy \
@@ -36,7 +36,7 @@ TOOL_TESTS = mapping mapping_inline random random_inline extern_c static \
   nested_class template_base_class func_defs extension_inherit \
   extension_regex_meta extension_scope_colon \
   class_semicolon enum_class_needs static_inline_member \
-  conditional_include visibility_free_func \
+  conditional_include directive_comments visibility_free_func \
   needs_cycle needs_overload needs_nested needs_no_inline partial_output \
   section_ws disabled_part_file \
   tag_enabled tag_juxtaposed tag_error_msg tag_enabled_drop_msg \
@@ -90,6 +90,9 @@ line_nh_flags = -L
 if0_missing_endif_redirect = ; $(must_fail)
 if0_missing_endif_missing  = $(call all_outputs,if0_missing_endif)
 
+cond_section_marker_redirect = ; $(must_fail)
+cond_section_marker_missing  = $(call all_outputs,cond_section_marker)
+
 error_pos_redirect = ; $(must_fail)
 error_pos_missing  = $(call all_outputs,error_pos)
 
@@ -120,6 +123,7 @@ enum_class_needs_flags = -i
 
 # Tests without IMPLEMENTATION section produce no .cc file
 conditional_include_missing  = conditional_include.cc
+directive_comments_missing   = directive_comments.cc
 static_inline_member_missing = static_inline_member.cc
 
 visibility_free_func_redirect = ; $(must_fail)

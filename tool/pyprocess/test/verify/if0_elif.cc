@@ -8,8 +8,12 @@
 // IMPLEMENTATION follows
 //
 
+#line 2 "if0_elif.cpp"
+
+#if 0
+int a;
 #line 5 "if0_elif.cpp"
-#if defined(FOO)
+#elif defined(FOO)
 #line 6 "if0_elif.cpp"
 int b;
 #line 7 "if0_elif.cpp"
@@ -18,8 +22,15 @@ int b;
 int c;
 #line 9 "if0_elif.cpp"
 #endif
+#line 10 "if0_elif.cpp"
+
+#if 0
+int d;
+#line 13 "if0_elif.cpp"
+#elif 0
+int e;
 #line 15 "if0_elif.cpp"
-#if defined(BAR)
+#elif defined(BAR)
 #line 16 "if0_elif.cpp"
 int f;
 #line 17 "if0_elif.cpp"

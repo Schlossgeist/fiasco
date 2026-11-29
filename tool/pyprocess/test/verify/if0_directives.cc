@@ -8,6 +8,14 @@
 // IMPLEMENTATION follows
 //
 
+#line 4 "if0_directives.cpp"
+
+#if 0
+#error never
+#include "dead.h"
+#define DEAD 1
+#line 9 "if0_directives.cpp"
+#endif
 #line 10 "if0_directives.cpp"
 
 int live;

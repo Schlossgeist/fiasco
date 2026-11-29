@@ -55,8 +55,8 @@ code is in the package `src/fpp` next to it:
   in function heads (`FIASCO_INIT`, ...) are blanked for the parser; the
   output still contains them.  See the comment at the top of the file.
 - `reader.py`: Reads the blocks of the input files and gives them their
-  meaning: sections and tags, `#if 0`, `TAG_ENABLED()`, FPP keywords,
-  `EXTENSION`, `IMPLEMENT_DEFAULT`.
+  meaning: sections and tags, `TAG_ENABLED()`, FPP keywords, `EXTENSION`,
+  `IMPLEMENT_DEFAULT`.
 - `module.py`: The parsed module: chunks (code, includes, classes, functions)
   of the `INTERFACE` and `IMPLEMENTATION` sections.
 - `writer.py`: Writes the three kinds of output files, and exports inline
@@ -91,7 +91,9 @@ directory, except C7 (members of class template specializations) and B8
   first.
 - Without `-i`, `inline` is removed only from member function declarations
   in class bodies, not from inline variables.
-- `#if 0` also hides `//-` and `// preprocess off` blocks.
+- `#if 0` blocks are copied to the output like other conditionals, instead of
+  being dropped.  A section marker inside a conditional is an error, and an
+  `#include` inside one stays in place.
 - The uppercase spelling `INLINE` is no longer recognized.
 - `#line` directives are correct for multi-line `NEEDS[]` and moved template
   heads; the whitespace of the output differs in places.
