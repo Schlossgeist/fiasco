@@ -2,8 +2,8 @@
 Building the module from the input files.
 
 The Reader reads the blocks of top-level items of each file (see decl.blocks()) and implements what
-they mean: it tracks the current section, drops disabled sections and '#if 0' blocks, and turns the
-blocks into chunks of the Module.
+they mean: it tracks the current section, drops disabled sections, and turns the blocks into chunks
+of the Module.
 """
 
 import bisect
@@ -17,7 +17,9 @@ from .decl import Block, Decl, blocks, declaration, parse, tag_calls
 from .module import ClassDef, Code, Function, Include, Module
 from .source import Source, SourceSpan
 
-_ZERO = re.compile(r'\(\s*0\s*\)|0')
+# The name of a directive and the target of an #include, with blanks and comments around them
+_BLANKS = r'(?:\s|\\\n|/\*.*?\*/)*'
+_DIRECTIVE = re.compile(rf'#{_BLANKS}(\w*){_BLANKS}([<"][^>"]+[>"])?', re.S)
 _PART_EXT = re.compile(r'[^-]*-(.*)\.')
 _FULL_SPEC = re.compile(r'template\s*<\s*>')
 
@@ -44,8 +46,7 @@ class Reader:
     self.src: Source            # Set by read()
     self.tag_spans: list[SourceSpan] = []  # TAG_ENABLED() calls of src, see substitute_tags()
     self.part_ext = ''
-    self.ifstack: list[tuple[int, int]] = []    # See directive()
-    self.cond_depth = 0         # Depth of live #if* directives
+    self.conds: list[int] = []  # Offsets of the open #if* directives
 
   def log(self, msg: str) -> None:
     if self.opts.verbose:
@@ -60,8 +61,7 @@ class Reader:
     root = parse(src)
     self.src = src
     self.tag_spans = tag_calls(src, root)
-    self.ifstack = []
-    self.cond_depth = 0
+    self.conds = []
     if self.opts.per_file:
       # File "name-ext.cpp" goes to the implementation file part "ext".
       m = _PART_EXT.match(os.path.basename(src.path))
@@ -70,29 +70,20 @@ class Reader:
     self.log(f"read file: '{src.path}'")
     eof = max(len(src.text) - 1, 0)
     for block in blocks(src, root):
-      if block.unfinished and self.live:
-        self.check_ifstack(eof)
+      if block.unfinished and not self.skipping:
+        self.check_conds(eof)
         raise Error(src.pos(src.code_start(SourceSpan(block.start, block.end))),
                     "Unexpected end of file in block starting here")
       self.block(block)
-    self.check_ifstack(eof)
+    self.check_conds(eof)
 
-  def check_ifstack(self, offset: int) -> None:
-    if self.ifstack:
-      raise Error(self.src.pos(offset), f"missing endif for {self.src.pos(self.ifstack[-1][1])}")
+  def check_conds(self, offset: int) -> None:
+    if self.conds:
+      raise Error(self.src.pos(offset), f"missing endif for {self.src.pos(self.conds[-1])}")
 
   #
   # Blocks
   #
-
-  @property
-  def live(self) -> bool:
-    """Whether code at the current position is used (or dropped)."""
-    return not self.skipping and not self.ignoring
-
-  @property
-  def ignoring(self) -> bool:
-    return any(value == 1 for value, _ in self.ifstack)
 
   def block(self, block: Block) -> None:
     """Add a block to the module, by the kind of its first item."""
@@ -104,13 +95,11 @@ class Reader:
     if block.kind == 'directive':
       self.directive(block)
       return
-    if self.ignoring or block.kind == 'disabled':
-      return
 
     start, end = block.start, block.end
-    # "// preprocess off" ... "// preprocess on" is copied as is, like a line with only "//-" (no
-    # declaration), which ends the comments in front of it.
-    decl = Decl('code') if block.kind == 'off' else declaration(self.src, block.decls)
+    # "// preprocess off" ... "// preprocess on" and the text after '#if 0' are copied as is, like a
+    # line with only "//-" (no declaration), which ends the comments in front of it.
+    decl = Decl('code') if block.kind in ('off', 'disabled') else declaration(self.src, block.decls)
     if decl.kind == 'code':
       self.code(start, end)
       return
@@ -131,9 +120,9 @@ class Reader:
     is enabled, and the text in front of the marker only if the previous one is enabled too.
     """
     marker = block.span
-    self.check_ifstack(marker.start)
+    self.check_conds(marker.start)
     pos = self.src.pos(marker.start)
-    rest = ([SourceSpan(block.start, marker.start)] if self.live else []) + [
+    rest = ([SourceSpan(block.start, marker.start)] if not self.skipping else []) + [
       SourceSpan(marker.end, block.end)]
     old_section, old_part = self.section, self.part
     name, tag = block.section, block.tag
@@ -155,75 +144,35 @@ class Reader:
         self.module.impl_parts[self.part] = True
 
     text = ''.join(self.src.slice(span) for span in rest)
-    if self.live and text.strip():
+    if not self.skipping and text.strip():
       self.module.add(Code(text, **self._chunk(rest[0].start, rest[-1].end, section=old_section,
                                                part=old_part)))
 
   def directive(self, block: Block) -> None:
     """
-    A block with a preprocessor directive.  Code in '#if 0' blocks is dropped.
-    self.ifstack only tracks conditionals from the outermost '#if 0' on, as (value, offset) pairs:
-    value 1 is an ignored '#if 0' branch, -1 its '#else' branch, 0 any other conditional (which is
-    passed through as code).
+    A block with a preprocessor directive.  Directives are code, except for #include outside of
+    conditionals.
     """
     start, end, span = block.start, block.end, block.span
-    name, cond = self.src.directive(span)
-    zero = _ZERO.fullmatch(cond) is not None
-    stack = self.ifstack
-    text = None
-    if name == 'if' and zero:
-      stack.append((1, span.start))
-      return
-    if stack and name in ('if', 'ifdef', 'ifndef'):
-      stack.append((0, span.start))
-      if self.ignoring:
-        return
-    elif stack and name in ('else', 'elif'):
-      ignoring = self.ignoring
-      value, pos = stack.pop()
-      if name == 'elif' and value == 1:
-        # '#elif' right after an '#if 0' branch: '#elif 0' keeps ignoring, otherwise it becomes
-        # '#if' and the rest passes through as code.
-        if zero:
-          stack.append((1, pos))
-          return
-        stack.append((0, pos))
-        if self.ignoring:
-          return
-        text = re.sub(r'(#\s*)elif', r'\1if', self.src.slice(SourceSpan(start, end)), 1)
-        name = 'if'
-      else:
-        stack.append((-value, pos))
-        if ignoring:
-          return
-    elif stack and name == 'endif':
-      value, _ = stack.pop()
-      if self.ignoring or value:
-        return
-    elif self.ignoring:
-      return
-    elif name == 'include' and self.cond_depth == 0:
-      inc = re.match(r'\s*([<"][^>"]+[>"])', cond)
-      if inc:
-        include = self.module.add(Include(name=inc.group(1),
-                                          text=self.src.slice(SourceSpan(start, end)),
-                                          **self._chunk(start, end, span.start)))
-        self.module.includes[include.name] = include
-        self.log(f"INCLUDE: {include.name}")
-        return
-
-    # Conditionals around #include keep it in place (as code).
+    m = _DIRECTIVE.match(self.src.text, span.start, span.end)
+    assert m is not None        # A directive starts with '#'
+    name, target = m.group(1), m.group(2)
     if name in ('if', 'ifdef', 'ifndef'):
-      self.cond_depth += 1
-    elif name == 'endif':
-      self.cond_depth = max(self.cond_depth - 1, 0)
-    self.code(start, end, text)
+      self.conds.append(span.start)
+    elif name == 'endif' and self.conds:
+      self.conds.pop()
+    elif name == 'include' and target and not self.conds:
+      inc = self.module.add(Include(name=target, text=self.src.slice(SourceSpan(start, end)),
+                                    **self._chunk(start, end, span.start)))
+      self.module.includes[inc.name] = inc
+      self.log(f"INCLUDE: {inc.name}")
+      return
+    self.code(start, end)
 
-  def code(self, start: int, end: int, text: str | None = None) -> None:
+  def code(self, start: int, end: int) -> None:
     """Code that preprocess copies to the implementation file."""
-    if text is None:
-      self.substitute_tags(start, end)
-      text = self.src.slice(SourceSpan(start, end))
+    self.substitute_tags(start, end)
+    text = self.src.slice(SourceSpan(start, end))
     if text.strip():
       self.module.add(Code(text, **self._chunk(start, end)))
 

@@ -7,9 +7,6 @@ from . import Error, Pos
 
 # Blanks and comments
 _LAYOUT = re.compile(r'(?:\s|\\\n|//[^\n]*|/\*.*?\*/)*', re.S)
-_STRING_OR_COMMENT = re.compile(r'''
-  "(?:[^"\\\n]|\\.)*" | '(?:[^'\\\n]|\\.)*' | //[^\n]* | /\*.*?\*/
-''', re.X | re.S)
 
 
 class SourceSpan(NamedTuple):
@@ -48,14 +45,6 @@ class Source:
     m = _LAYOUT.match(self.text, span.start, span.end)
     assert m is not None        # It matches the empty string, too
     return m.end()
-
-  def directive(self, span: SourceSpan) -> tuple[str, str]:
-    """The name and the arguments of the directive in `span`, without comments."""
-    text = _STRING_OR_COMMENT.sub(lambda m: ' ' if m.group(0)[0] == '/' else m.group(0),
-                                  self.text[span.start:span.end]).replace('\\\n', ' ')
-    m = re.match(r'#\s*(\w*)(.*)', text, re.S)
-    assert m is not None        # A directive starts with '#'
-    return m.group(1), m.group(2).strip()
 
   def substitute(self, span: SourceSpan, text: str) -> None:
     """Register the substitution of `span` with `text` for this source file."""

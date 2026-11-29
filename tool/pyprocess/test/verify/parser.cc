@@ -12,15 +12,39 @@
 
 // Try to initialize a nested structure object.
 struct Foo::Bar some_bar = { 1 };
+#line 72 "parser.cpp"
+
+// 
+// Try some commented-out code -- only #if 0 supported at the moment.
+// 
+#if 0
+
+#ifdef FOO
+funny
+#else
+even funnier
+#endif
+
+#line 84 "parser.cpp"
+#else  // ! 0
 #line 85 "parser.cpp"
 
 void find_this ();
+#line 87 "parser.cpp"
+
+#if 0
+but not this
+#line 90 "parser.cpp"
+#endif
 #line 91 "parser.cpp"
 
 #ifdef HEILIGE_WEIHNACHT
 #line 93 "parser.cpp"
 static void present_this ();
 #line 94 "parser.cpp"
+#endif
+#line 95 "parser.cpp"
+
 #endif
 
 #line 34 "parser.cpp"
