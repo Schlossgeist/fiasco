@@ -4,7 +4,10 @@ L4DIR	?= ../../..
 
 -include Makeconf.local
 
-PYTHON3 ?= python3
+# The Python venv with the packages of pyprocess, relative to this directory.
+# Empty: the python3 on the PATH.
+PREPROCESS_VENV ?=
+PYTHON3 ?= $(if $(PREPROCESS_VENV),$(PREPROCESS_VENV)/bin/python3,python3)
 TOOL = ../src/pyprocess.py
 TOOL_DEPS = $(TOOL) $(wildcard ../src/fpp/*.py)
 # Guard against the tool hanging

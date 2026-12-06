@@ -17,7 +17,13 @@ Python):
 pip install tree-sitter git+https://github.com/Schlossgeist/tree-sitter-fpp@fpp-outline
 ```
 
-(or `pip install <path to a tree-sitter-fpp checkout>`).
+(or `pip install <path to a tree-sitter-fpp checkout>`).  To install them into
+a venv instead, e.g. `tool/pyprocess/.venv`:
+
+```sh
+python3 -m venv tool/pyprocess/.venv
+tool/pyprocess/.venv/bin/pip install tree-sitter git+https://github.com/Schlossgeist/tree-sitter-fpp@fpp-outline
+```
 
 Run it as `python3 tool/pyprocess/src/pyprocess.py <options> <files>` (or
 directly: it is executable).  To build Fiasco with pyprocess, set in the
@@ -35,7 +41,14 @@ PREPROCESS_BATCH = y
 ```
 
 the build preprocesses all modules that are out of date in one run of
-pyprocess (`--batch`), in parallel with `make -j`.
+pyprocess (`--batch`), in parallel with `make -j`.  If the packages are in a
+venv,
+
+```make
+PREPROCESS_VENV = $(srcdir)/../tool/pyprocess/.venv
+```
+
+runs pyprocess with the venv's `python3` instead of the one on the `PATH`.
 
 ## How it works
 
@@ -112,6 +125,10 @@ directory, except C7 (members of class template specializations) and B8
 - `make -C test parity PARITY_BUILDS="<build dirs>"`: Run the Perl preprocess
   and pyprocess on all modules of Fiasco build directories and compare the
   results.
+
+They run pyprocess and the test scripts with the `python3` of
+`PREPROCESS_VENV` if it is set (relative to `test/`, e.g.
+`make -C test test PREPROCESS_VENV=../.venv`).
 
 `test/fppdiff.py` compares generated files as the compiler sees them: as
 token sequences without comments and whitespace (and, with `-l`, the source
