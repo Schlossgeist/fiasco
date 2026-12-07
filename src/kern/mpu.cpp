@@ -54,6 +54,24 @@ public:
   }
 };
 
+/**
+ * Residency class of a logical MPU region.
+ *
+ * With MPUltiplex, the replacement policy evicts regions of lower classes
+ * first and never evicts `Pinned` regions. Without MPUltiplex, all regions are
+ * `Normal`.
+ *
+ * The values are visible to user space. `Pinned` is the largest value, so
+ * that further classes can be added below it.
+ */
+enum class Mpu_residency : signed char
+{
+  Low = -1,     ///< Evict before `Normal` regions.
+  Normal = 0,
+  High = 1,     ///< Evict only if no region of a lower class is evictable.
+  Pinned = 127, ///< Never evict, see `Mpu_regions::may_pin()`.
+};
+
 struct Mpu_region_base
 {
   constexpr Mpu_region_base();
@@ -99,6 +117,10 @@ struct Mpu_region
 
   /// Nothing to merge without multiplexing.
   void compact() {}
+
+  /// Residency classes only matter for multiplexing.
+  Mpu_residency residency() const { return Mpu_residency::Normal; }
+  void residency(Mpu_residency) {}
 };
 
 //---------------------------------------------------------------------------
@@ -222,6 +244,12 @@ struct Mpu_region
   /// Merge and free versions that are no longer referenced by any snapshot.
   void compact();
 
+  /**
+   * Residency class. It is not part of the region contents and thus not
+   * versioned: snapshots read it when capturing or refreshing.
+   */
+  Mpu_residency residency() const { return _residency; }
+
 private:
   /// Modifications are reserved to `Mpu_regions`, see `Mpu_regions::modify`.
   friend class Mpu_regions;
@@ -230,17 +258,19 @@ private:
   void end(Mword end) { writable().end(end); }
   void attr(Mpu_region_attr attr) { writable().attr(attr); }
   void disable() { writable().disable(); }
+  void residency(Mpu_residency r) { _residency = r; }
 
   Mpu_region_version &writable();
 
   /// \pre `has_deltas()`
   Mpu_region_delta *newest() const { return *--_deltas.end(); }
 
-  /**
-   * Logical index in the owning `Mpu_regions`, see `Mpu_regions::index()`.
-   * Declared before `_deltas` so that it fills the tail padding of the AVL
-   * tree node.
+  /*
+   * `_residency` and `_index` are declared before `_deltas` so that they fill
+   * the tail padding of the AVL tree node.
    */
+  Mpu_residency _residency = Mpu_residency::Normal;
+  /// Logical index in the owning `Mpu_regions`, see `Mpu_regions::index()`.
   unsigned short _index = 0;
   cxx::D_list<Mpu_region_delta> _deltas;
 };
@@ -248,7 +278,7 @@ private:
 static_assert(sizeof(Mpu_region) == sizeof(Mpu_region_version)
                                     + sizeof(cxx::Avl_tree_node)
                                     + sizeof(cxx::D_list<Mpu_region_delta>),
-              "Mpu_region: _index should not increase its size");
+              "Mpu_region: _residency/_index should not increase its size");
 
 /// See mpu-mpultiplex.cpp.
 class Snapshot;
@@ -570,12 +600,20 @@ private:
   /**
    * Remove a used region.
    *
+   * \param into  Region that absorbs `r` (merge), if any. It takes over the
+   *              higher residency class of both.
+   *
    * \return The successor of the removed region, or nullptr if there is none.
    */
-  Mpu_region *erase(Mpu_region *r)
+  Mpu_region *erase(Mpu_region *r, Mpu_region *into = nullptr)
   {
+    if (into && into->residency() < r->residency())
+      into->residency(r->residency());
+
     bump_generation();
     _used_mask.clear_bit(index(r));
+    // A region allocated later starts out as `Normal`.
+    r->residency(Mpu_residency::Normal);
     r->compact();
     r->disable();
     _used_tree.erase(r->start());
@@ -834,7 +872,7 @@ Mpu_regions::add(Mword start, Mword end, Mpu_region_attr attr, bool join = true,
       if (r) // r == left
         {
           modify<End>(r, right->end());
-          erase(right);
+          erase(right, r);
         }
       else
         {
@@ -959,6 +997,14 @@ Mpu_regions::del(Mword start, Mword end, Mpu_region_attr *attr = nullptr)
 
           // No reinsertion needed, because 'r' was free, therefore unused.
           modify<Full>(r, end + 1U, i->end(), i->attr());
+
+          // Both parts keep the residency class. A second pinned part must
+          // fit into the hardware MPU, otherwise it is only `High`.
+          Mpu_residency res = i->residency();
+          if constexpr (TAG_ENABLED(mpultiplex))
+            if (res == Mpu_residency::Pinned && !may_pin())
+              res = Mpu_residency::High;
+          r->residency(res);
 
           modify<End>(i, start - 1U);
 
@@ -1115,7 +1161,7 @@ Mpu_regions::extend(Mpu_region *first, Mpu_region_attr attr, Mword start,
           Mword new_start = left->start();
           // Remove `left` before reassigning the start of `first` so there is
           // no collision when reinserting into the AVL tree.
-          erase(left);
+          erase(left, first);
           modify<Start>(first, new_start);
           updates.set_updated(index(left));
         }
@@ -1134,7 +1180,7 @@ Mpu_regions::extend(Mpu_region *first, Mpu_region_attr attr, Mword start,
         {
           modify<End>(first, right->end());
           updates.set_updated(index(right));
-          erase(right);
+          erase(right, first);
         }
       else
         modify<End>(first, end);

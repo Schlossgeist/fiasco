@@ -46,9 +46,13 @@ public:
    */
   struct Entry : public cxx::Avl_tree_node
   {
-    /// `Changed`: version changed by the last capture, see `changed()`.
+    /**
+     * `Changed`: version changed by the last capture, see `changed()`.
+     * `Low`/`High`: residency class, neither for `Mpu_residency::Normal` and
+     * `Mpu_residency::Pinned`.
+     */
     enum Flags : unsigned char
-    { Used = 1, Pinned = 2, Reserved = 4, Changed = 8 };
+    { Used = 1, Pinned = 2, Reserved = 4, Changed = 8, Low = 16, High = 32 };
 
     signed char phys = -1;           ///< Physical slot, -1 if not active.
     unsigned char flags = 0;         ///< Combination of `Flags`.
@@ -118,6 +122,7 @@ public:
   int lookup(Mword addr) const;
   int free_phys() const;
   int pick_victim() const;
+  void record_load(unsigned p);
   void activate(unsigned i, unsigned p);
   void deactivate(unsigned i);
 
@@ -141,7 +146,16 @@ private:
   Phys_mask _phys_pinned;                ///< Slots holding a pinned region
   Phys_mask _phys_ku_mem;                ///< Slots holding a ku_mem region
   Phys_mask _phys_keep;     ///< Slots holding a reserved region in identity
+  Phys_mask _phys_low;      ///< Slots holding a region of class `Low`
+  Phys_mask _phys_high;     ///< Slots holding a region of class `High`
   signed char _logical[Mem_layout::Mpu_regions]; ///< physical -> logical slot
+
+  /**
+   * Physical slots of the most recent loads by `Mpu::place()`, -1 if unused.
+   * They are never evicted, see `pick_victim()`.
+   */
+  signed char _recent[Mpu::Min_evictable - 1];
+  unsigned char _recent_next;   ///< Index of the oldest entry in `_recent`
   Tree _tree;
 };
 
@@ -520,6 +534,10 @@ private:
 
   unsigned index(Mpu_region const *r) const { return r->_index; }
 
+  /// Whether the user region `r` is pinned: ku_mem or of class `Pinned`.
+  static bool is_pinned(Mpu_region const &r)
+  { return !r.attr().enabled() || r.residency() == Mpu_residency::Pinned; }
+
   /// Set the logical indices of the regions of block `b`.
   void init_indices(unsigned b)
   {
@@ -614,9 +632,11 @@ Mpu_regions::grow()
  * regions for multiplexing.
  *
  * Counts the regions that `Snapshot::flags_of()` pins: reserved (kernel)
- * regions and disabled (ku_mem) regions. Checking this before adding a pinned
- * region guarantees that `Mpu::place()` always finds a free or evictable
- * hardware region.
+ * regions, disabled (ku_mem) regions and regions of class `Pinned`, each
+ * once. Checking this before adding or pinning a region guarantees that
+ * `Mpu::place()` always finds a free or evictable hardware region. Merging
+ * regions never increases the count, splitting a pinned region checks it, see
+ * `del()`.
  */
 IMPLEMENT
 bool
@@ -624,10 +644,41 @@ Mpu_regions::may_pin() const
 {
   unsigned pinned = _reserved.popcount();
   for (Mpu_region const &r : _used_tree)
-    if (!r.attr().enabled() && !_reserved[index(&r)])
+    if (!_reserved[index(&r)] && is_pinned(r))
       ++pinned;
 
   return pinned + 1 + Mpu::Min_evictable <= Mpu::regions();
+}
+
+/**
+ * Set the residency class of the user region that contains `addr`.
+ *
+ * The class is not versioned, snapshots pick it up when they are refreshed
+ * (see `Snapshot::refresh()`). Pinning a region that is not pinned yet needs
+ * room for one more pinned region, see `may_pin()`.
+ *
+ * \retval 0                No error.
+ * \retval -L4_err::ENoent  No user region contains `addr`.
+ * \retval -L4_err::ENomem  `res` is `Pinned` and `may_pin()` refuses.
+ */
+PUBLIC
+int
+Mpu_regions::set_residency(Mword addr, Mpu_residency res)
+{
+  // Reserved (kernel) regions are not in `_used_tree`.
+  Mpu_region *r = _used_tree.last_less_equal_node(addr);
+  if (!r || !r->contains(addr))
+    return -L4_err::ENoent;
+
+  if (r->residency() == res)
+    return 0;
+
+  if (res == Mpu_residency::Pinned && !is_pinned(*r) && !may_pin())
+    return -L4_err::ENomem;
+
+  r->residency(res);
+  bump_generation();
+  return 0;
 }
 
 /**
@@ -881,6 +932,14 @@ Snapshot::flags_of(Mpu_regions const &regions, unsigned i,
   // which is enabled by the kernel entry code via its physical slot.
   if (regions._reserved[i] || !v->attr().enabled())
     flags |= Entry::Pinned;
+
+  switch (regions.region(i).residency())
+    {
+    case Mpu_residency::Low:    flags |= Entry::Low; break;
+    case Mpu_residency::Normal: break;
+    case Mpu_residency::High:   flags |= Entry::High; break;
+    case Mpu_residency::Pinned: flags |= Entry::Pinned; break;
+    }
   return flags;
 }
 
@@ -929,8 +988,13 @@ Snapshot::Snapshot(Mpu_regions const &regions, Snapshot *prev,
   _phys_pinned.clear_all();
   _phys_ku_mem.clear_all();
   _phys_keep.clear_all();
+  _phys_low.clear_all();
+  _phys_high.clear_all();
   for (unsigned p = 0; p < Mem_layout::Mpu_regions; ++p)
     _logical[p] = -1;
+  for (signed char &p : _recent)
+    p = -1;
+  _recent_next = 0;
 
   if (prev && prev->_regions == &regions)
     {
@@ -963,7 +1027,8 @@ Snapshot::~Snapshot()
 /**
  * Bring the snapshot up to date with its region set, in place.
  *
- * Entries whose version is unchanged keep their reference. All other entries
+ * Entries whose version is unchanged keep their reference, but their flags
+ * are recomputed (the residency class is not versioned). All other entries
  * are captured again and marked `changed()`. The placement is kept, also for
  * regions that vanished: the caller has to evict them.
  */
@@ -987,7 +1052,17 @@ Snapshot::refresh(Mpu_regions const &regions)
       Mpu_region_version *v = capture(regions, i);
       if (v == e.version.get())
         {
-          e.flags &= ~Entry::Changed;
+          unsigned char flags = flags_of(regions, i, v);
+          if (flags != (e.flags & ~Entry::Changed) && active(i))
+            {
+              // Keep the placement, but update the physical slot masks.
+              unsigned p = e.phys;
+              deactivate(i);
+              e.flags = flags;
+              activate(i, p);
+            }
+          else
+            e.flags = flags;
           continue;
         }
 
@@ -1038,15 +1113,30 @@ Snapshot::free_phys() const
 }
 
 /**
- * Pick a random active, non-pinned logical region.
+ * Pick an active, non-pinned logical region to evict.
  *
- * \return Logical slot or -1 if all active regions are pinned.
+ * The regions of the most recent loads are never picked: then every
+ * instruction completes after at most `Mpu::Min_evictable` multiplex faults
+ * (unless other loads happen in between), because it needs at most that many
+ * regions. Among the remaining regions, those of the lowest residency class
+ * present are candidates, of which a random one is picked.
+ *
+ * \return Logical slot or -1 if there is no candidate.
  */
 IMPLEMENT
 int
 Snapshot::pick_victim() const
 {
   Phys_mask cand = _phys_used & ~_phys_pinned;
+  for (signed char p : _recent)
+    if (p >= 0)
+      cand.clear_bit(p);
+
+  if (Phys_mask low = cand & _phys_low; !low.is_empty())
+    cand = low;
+  else if (Phys_mask normal = cand & ~_phys_high; !normal.is_empty())
+    cand = normal;
+
   unsigned n = cand.popcount();
   if (!n)
     return -1;
@@ -1055,6 +1145,17 @@ Snapshot::pick_victim() const
   for (unsigned k = rand() % n; k; --k)
     p = cand.ffs(p);
   return _logical[p - 1];
+}
+
+/**
+ * Remember that physical slot `p` was just loaded, see `pick_victim()`.
+ */
+IMPLEMENT inline
+void
+Snapshot::record_load(unsigned p)
+{
+  _recent[_recent_next] = p;
+  _recent_next = (_recent_next + 1) % cxx::array_size(_recent);
 }
 
 IMPLEMENT
@@ -1068,13 +1169,17 @@ Snapshot::activate(unsigned i, unsigned p)
   _phys_used.set_bit(p);
   if (pinned(i))
     _phys_pinned.set_bit(p);
-  // Pinned but not reserved: disabled user region, i.e. ku_mem.
-  if (pinned(i) && !reserved(i))
+  // Disabled user region, i.e. ku_mem (always pinned, see flags_of()).
+  if (pinned(i) && !reserved(i) && !version(i).attr().enabled())
     _phys_ku_mem.set_bit(p);
   // Reserved (kernel) regions in their identity slot are left untouched by
   // Mpu::update().
   if (reserved(i) && i == p)
     _phys_keep.set_bit(p);
+  if (_entries[i].flags & Entry::Low)
+    _phys_low.set_bit(p);
+  if (_entries[i].flags & Entry::High)
+    _phys_high.set_bit(p);
 }
 
 IMPLEMENT
@@ -1089,6 +1194,8 @@ Snapshot::deactivate(unsigned i)
   _phys_pinned.clear_bit(p);
   _phys_ku_mem.clear_bit(p);
   _phys_keep.clear_bit(p);
+  _phys_low.clear_bit(p);
+  _phys_high.clear_bit(p);
 }
 
 // --- Multiplexing -----------------------------------------------------------
@@ -1187,15 +1294,19 @@ Mpu::place(Snapshot &s, unsigned i)
 
   if (p < 0)
     {
-      // Never fails: Mpu_regions::may_pin() leaves evictable regions.
+      // Never fails: all hardware regions are in use, Mpu_regions::may_pin()
+      // leaves Mpu::Min_evictable of them unpinned, and pick_victim() spares
+      // fewer than that.
       int victim = s.pick_victim();
       if (victim < 0)
-        panic("MPUltiplex: all %u hardware regions pinned\n", s.hw_count());
+        panic("MPUltiplex: no evictable region among %u hardware regions\n",
+              s.hw_count());
       p = s.phys_slot(victim);
       s.deactivate(victim);
     }
 
   s.activate(i, p);
+  s.record_load(p);
   return p;
 }
 
@@ -1385,9 +1496,11 @@ Snapshot::dump() const
          _regions, _size, _hw, *_phys_used.raw(), *_phys_pinned.raw());
   for (unsigned i = 0; i < _size; ++i)
     if (used(i))
-      printf("  L%-2u -> P%-2d [" L4_MWORD_FMT ".." L4_MWORD_FMT "]%s%s\n",
+      printf("  L%-2u -> P%-2d [" L4_MWORD_FMT ".." L4_MWORD_FMT "]%s%s%s\n",
              i, phys_slot(i), version(i).start(), version(i).end(),
              pinned(i) ? " pinned" : "",
+             _entries[i].flags & Entry::Low ? " low"
+             : _entries[i].flags & Entry::High ? " high" : "",
              &static_cast<Mpu_region_base const &>(version(i))
                != &(*_regions)[i] ? " (old)" : "");
 }
