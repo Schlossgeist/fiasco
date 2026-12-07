@@ -174,6 +174,18 @@ public:
    */
   static constexpr unsigned Max_region_blocks = 16;
 
+  /**
+   * Number of hardware regions that are always left to multiplexing, i.e.
+   * never taken by pinned regions (see `Mpu_regions::may_pin()`).
+   *
+   * One instruction may need this many regions at once: two for fetching a
+   * T32 instruction that crosses a region boundary and two for a data access
+   * that crosses one. User regions consist of whole pages, so no single
+   * access spans more than two of them. A64 code needs only three, but
+   * AArch32 code may also run under a 64-bit kernel.
+   */
+  static constexpr unsigned Min_evictable = 4;
+
   /*
    * The allocator classes below are stateless: their static members forward
    * to the global buddy allocators, so users can refer to them by type
@@ -595,6 +607,27 @@ Mpu_regions::grow()
   printf("[%p] Mpu_regions size extended to %zu\n", this, new_size);
 
   return new_size;
+}
+
+/**
+ * Whether one more pinned region still leaves `Mpu::Min_evictable` hardware
+ * regions for multiplexing.
+ *
+ * Counts the regions that `Snapshot::flags_of()` pins: reserved (kernel)
+ * regions and disabled (ku_mem) regions. Checking this before adding a pinned
+ * region guarantees that `Mpu::place()` always finds a free or evictable
+ * hardware region.
+ */
+IMPLEMENT
+bool
+Mpu_regions::may_pin() const
+{
+  unsigned pinned = _reserved.popcount();
+  for (Mpu_region const &r : _used_tree)
+    if (!r.attr().enabled() && !_reserved[index(&r)])
+      ++pinned;
+
+  return pinned + 1 + Mpu::Min_evictable <= Mpu::regions();
 }
 
 /**
@@ -1154,6 +1187,7 @@ Mpu::place(Snapshot &s, unsigned i)
 
   if (p < 0)
     {
+      // Never fails: Mpu_regions::may_pin() leaves evictable regions.
       int victim = s.pick_victim();
       if (victim < 0)
         panic("MPUltiplex: all %u hardware regions pinned\n", s.hw_count());

@@ -560,6 +560,14 @@ private:
   size_t grow();
 
   /**
+   * Whether another pinned region fits into the hardware MPU.
+   *
+   * Only available with MPUltiplex, see mpu-mpultiplex.cpp. Declared here for
+   * the same reason as `grow()`.
+   */
+  bool may_pin() const;
+
+  /**
    * Remove a used region.
    *
    * \return The successor of the removed region, or nullptr if there is none.
@@ -839,6 +847,12 @@ Mpu_regions::add(Mword start, Mword end, Mpu_region_attr attr, bool join = true,
   if (r)
     return updates;
 
+  // A new disabled region (ku_mem) is pinned in the hardware MPU, see
+  // Snapshot::flags_of().
+  if constexpr (TAG_ENABLED(mpultiplex))
+    if (!attr.enabled() && !may_pin())
+      return Mpu_regions_update(Mpu_regions_update::Error_no_mem, size());
+
   // Could not join an existing region. We need to allocate a new slot.
   r = find_free(slot);
   if (!r)
@@ -908,6 +922,12 @@ Mpu_regions::del(Mword start, Mword end, Mpu_region_attr *attr = nullptr)
         }
       else if (i->start() < start && i->end() > end)
         {
+          // Disabled regions (ku_mem) are never split: they are not in the
+          // mapping database and are unmapped from their start (see
+          // Task::unmap_ku_mem_chunk()). Splitting one would add a pinned
+          // region without checking may_pin().
+          assert(i->attr().enabled());
+
           // unmap range falls inside of region -> split
           Mpu_region *r = find_free();
           if constexpr (TAG_ENABLED(mpultiplex))
