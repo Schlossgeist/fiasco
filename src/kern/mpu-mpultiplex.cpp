@@ -514,6 +514,15 @@ public:
   bool snapshot_cache_disabled() const
   { return access_once(&_no_snapshot_cache); }
 
+  /**
+   * Count a multiplex fault or an eviction. The counters are shared by all
+   * CPUs but updated without atomic operations, so they are approximate.
+   */
+  void count_miss() const { write_now(&_misses, _misses + 1); }
+  void count_eviction() const { write_now(&_evictions, _evictions + 1); }
+  Mword misses() const { return access_once(&_misses); }
+  Mword evictions() const { return access_once(&_evictions); }
+
 private:
   static constexpr unsigned regions_per_block()
   { return Config::Mpultiplex_block_size; }
@@ -597,6 +606,10 @@ private:
   Mpu_region *_blocks[Mpu::Max_region_blocks];
   unsigned _generation = 0;
   bool _no_snapshot_cache = false;
+
+  /// See `count_miss()`.
+  mutable Mword _misses = 0;
+  mutable Mword _evictions = 0;
 };
 
 //---------------------------------------------------------------------------
@@ -642,12 +655,21 @@ IMPLEMENT
 bool
 Mpu_regions::may_pin() const
 {
-  unsigned pinned = _reserved.popcount();
+  unsigned pinned = _reserved.popcount() + nr_pinned();
+  return pinned + 1 + Mpu::Min_evictable <= Mpu::regions();
+}
+
+/// Number of pinned user regions: ku_mem and regions of class `Pinned`.
+PUBLIC
+unsigned
+Mpu_regions::nr_pinned() const
+{
+  unsigned n = 0;
   for (Mpu_region const &r : _used_tree)
     if (!_reserved[index(&r)] && is_pinned(r))
-      ++pinned;
+      ++n;
 
-  return pinned + 1 + Mpu::Min_evictable <= Mpu::regions();
+  return n;
 }
 
 /**
@@ -1303,6 +1325,7 @@ Mpu::place(Snapshot &s, unsigned i)
               s.hw_count());
       p = s.phys_slot(victim);
       s.deactivate(victim);
+      s.regions()->count_eviction();
     }
 
   s.activate(i, p);
@@ -1368,6 +1391,7 @@ Mpu::check_and_handle_multiplex_fault(Mword address)
   if (l < 0 || s.active(l))
     return false; // not a multiplexing fault
 
+  s.regions()->count_miss();
   direct_write(place(s, l), s.version(l), false);
   hw_done();
   return true;

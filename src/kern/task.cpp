@@ -29,6 +29,7 @@ public:
     Add_ku_mem    = 3,
     Ldt_set_x86   = 0x11,
     Vgicc_map_arm = 0x12,
+    Mpu_ctl       = 0x13,
   };
 
   virtual int resume_vcpu(Context *ctxt, Vcpu_state *vcpu, bool user_mode);
@@ -64,6 +65,11 @@ public:
    */
   [[noreturn]] static void vcpu_resume(Trap_state *ts, Return_frame *sp)
     asm ("vcpu_resume") FIASCO_FASTCALL;
+
+private:
+  /// Control the MPU multiplexing policy, only available with MPUltiplex.
+  L4_msg_tag sys_mpu_ctl(L4_fpage::Rights rights, Syscall_frame *f,
+                         Utcb const *utcb, Utcb *out);
 };
 
 //---------------------------------------------------------------------------
@@ -998,6 +1004,9 @@ Task::invoke(L4_obj_ref self, L4_fpage::Rights rights, Syscall_frame *f, Utcb *u
     case Op::Add_ku_mem:
       tag = sys_add_ku_mem(f, utcb, out);
       break;
+    case Op::Mpu_ctl:
+      tag = sys_mpu_ctl(rights, f, utcb, out);
+      break;
     default:
       L4_msg_tag arch_tag = f->tag();
       if (invoke_arch(arch_tag, utcb))
@@ -1026,6 +1035,11 @@ register_factory()
 IMPLEMENT_DEFAULT inline void
 Task::map_all_segs(Mem_desc::Mem_type)
 {}
+
+IMPLEMENT_DEFAULT inline
+L4_msg_tag
+Task::sys_mpu_ctl(L4_fpage::Rights, Syscall_frame *, Utcb const *, Utcb *)
+{ return commit_result(-L4_err::ENosys); }
 
 PUBLIC inline
 Task::~Task() override
@@ -1087,4 +1101,88 @@ Task::Log_map_unmap::print(String_buffer *buf) const
       buf->printf("???] fpage=%lx", fpage);
       break;
     }
+}
+
+// ---------------------------------------------------------------------------
+INTERFACE [mpu && mpultiplex]:
+
+EXTENSION class Task
+{
+public:
+  /// Sub-operations of `Op::Mpu_ctl`, passed in MR1.
+  enum class Mpu_ctl_op : Mword
+  {
+    Set_residency = 0, ///< MR2 address, MR3 class (-1, 0, 1 or 127)
+    Info          = 1, ///< Returns `Mem_space::Mpu_info_words` words
+  };
+};
+
+// ---------------------------------------------------------------------------
+IMPLEMENTATION [mpu && mpultiplex]:
+
+/**
+ * Control the MPU multiplexing policy of this task.
+ *
+ * `Set_residency` sets the residency class of the user region that contains
+ * the address. It needs the CW right and takes effect on all CPUs before
+ * returning. It fails with -ENOENT if no user region contains the address and
+ * with -ENOMEM if there is no room for another pinned region.
+ *
+ * L4-IFACE: kernel-task.task-mpu_ctl, kernel-vm.task-mpu_ctl
+ * PROTOCOL: L4_PROTO_TASK
+ */
+IMPLEMENT_OVERRIDE
+L4_msg_tag
+Task::sys_mpu_ctl(L4_fpage::Rights rights, Syscall_frame *f, Utcb const *utcb,
+                  Utcb *out)
+{
+  unsigned const words = f->tag().words();
+  if (words < 2)
+    return commit_result(-L4_err::EInval);
+
+  Mpu_ctl_op const op{utcb->values[1]};
+  if (op == Mpu_ctl_op::Info)
+    {
+      if (!out)
+        return commit_result(0);
+
+      Mword info[Mem_space::Mpu_info_words];
+      mpu_info(info);
+      for (unsigned i = 0; i < Mem_space::Mpu_info_words; ++i)
+        out->values[i] = info[i];
+      return commit_result(0, Mem_space::Mpu_info_words);
+    }
+
+  if (op != Mpu_ctl_op::Set_residency)
+    return commit_result(-L4_err::ENosys);
+
+  if (words < 4)
+    return commit_result(-L4_err::EInval);
+
+  // The values between `High` and `Pinned` are reserved for further classes.
+  long const res = static_cast<long>(utcb->values[3]);
+  if (res != static_cast<long>(Mpu_residency::Pinned)
+      && (res < static_cast<long>(Mpu_residency::Low)
+          || res > static_cast<long>(Mpu_residency::High)))
+    return commit_result(-L4_err::EInval);
+
+  if (!(rights & L4_fpage::Rights::CW()))
+    return commit_result(-L4_err::EPerm);
+
+  // Acquire reference to ensure the task is not deleted while we try to acquire
+  // its existence lock.
+  Ref_ptr self(this);
+
+  // Acquire existence lock to prevent concurrent modification of the Task's
+  // MPU regions.
+  auto guard_task = switch_lock_guard(existence_lock);
+  if (!guard_task.is_valid())
+    return commit_error(utcb, L4_error::Not_existent);
+
+  // The change takes effect on other CPUs by a cross-CPU call, which needs
+  // interrupts enabled.
+  auto guard_cpu = lock_guard<Lock_guard_inverse_policy>(cpu_lock);
+
+  return commit_result(mpu_set_residency(utcb->values[2],
+                                         static_cast<Mpu_residency>(res)));
 }

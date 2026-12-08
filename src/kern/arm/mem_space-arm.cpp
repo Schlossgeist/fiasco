@@ -133,6 +133,16 @@ private:
 };
 
 //---------------------------------------------------------------------------
+INTERFACE [arm && mpu && mpultiplex]:
+
+EXTENSION class Mem_space
+{
+public:
+  /// Number of words provided by `mpu_info()`.
+  enum { Mpu_info_words = 6 };
+};
+
+//---------------------------------------------------------------------------
 INTERFACE [arm && mpu && mp]:
 
 EXTENSION class Mem_space
@@ -685,6 +695,72 @@ Mem_space::prepare_destroy()
 {
   _dir->disable_snapshot_cache();
   tlb_flush_all_cpus();
+}
+
+/**
+ * Set the residency class of the MPU region that contains `addr`, see
+ * Mpu_regions::set_residency(). The change takes effect on all CPUs on which
+ * this memory space is loaded before this function returns.
+ *
+ * \pre The CPU lock is not held (cross-CPU call).
+ *
+ * \retval 0                No error.
+ * \retval -L4_err::ENoent  No user region contains `addr`.
+ * \retval -L4_err::ENomem  No room for another pinned region.
+ */
+PUBLIC
+int
+Mem_space::mpu_set_residency(Mword addr, Mpu_residency res)
+{
+  {
+    auto guard = lock_guard(_lock);
+    unsigned const generation = _dir->generation();
+    int const err = _dir->set_residency(addr, res);
+    // Errors and unchanged classes leave the generation as it is.
+    if (_dir->generation() == generation)
+      return err;
+
+    mpu_state_mark_dirty();
+  }
+
+  // Every CPU on which this memory space is active syncs its MPU state. Where
+  // the memory space is current, this reloads it, see sync_mpu_state().
+  tlb_flush_all_cpus();
+
+  // Without MP, sync_mpu_state() does nothing.
+  if constexpr (!TAG_ENABLED(mp))
+    {
+      auto guard = lock_guard(cpu_lock);
+      if (_current.current() == this)
+        reload_current();
+    }
+
+  return 0;
+}
+
+/**
+ * Provide information about MPU multiplexing.
+ *
+ * \param[out] info  `Mpu_info_words` words: the number of hardware MPU
+ *                   regions; reserved (kernel) regions; the maximum number of
+ *                   pinned regions (kernel-user memory regions and regions of
+ *                   class `Pinned`); pinned regions; multiplex faults;
+ *                   evictions. The last two are approximate.
+ */
+PUBLIC
+void
+Mem_space::mpu_info(Mword *info)
+{
+  auto guard = lock_guard(_lock);
+  unsigned const hw = Mpu::regions();
+  unsigned const reserved = _dir->reserved().popcount();
+  info[0] = hw;
+  info[1] = reserved;
+  info[2] = hw > reserved + Mpu::Min_evictable
+            ? hw - reserved - Mpu::Min_evictable : 0;
+  info[3] = _dir->nr_pinned();
+  info[4] = _dir->misses();
+  info[5] = _dir->evictions();
 }
 
 //----------------------------------------------------------------------------
